@@ -1,5 +1,33 @@
 # Viewmodel: why a held item cannot be moved per player, and how Firearms does it
 
+## 0.36: the gun is never behind a wall, and never bobs with the world
+
+**Walls, without shrinking.** The 0.31-0.35 wall shrink (the rig scaled toward the eye when a block was in reach) is
+gone; the rig is drawn at its real size. The pack now carries the vanilla 26.3 `core/item.vsh` with an addition for the
+rig's vertices (tint alpha 254, the `dye` tint default of every rig part model): after the normal projection, only the
+clip-space **z** is squeezed into the front 5 % of the depth buffer - `clip.z = mix(near, clip.z, 0.05)` with `near` the
+near plane's depth in whichever convention the client's driver uses - while x, y and w stay untouched. Same picture,
+same size, same perspective; no wall, door or block can be drawn over the gun, and the gun's own parts keep their depth
+order. The hands (whose skin-pixel tints the client forces opaque) are caught by being nearer than 2 blocks; a gun in
+another player's hands is marked 253 and never compressed. The bullet ray starts at the eye, and the visible muzzle is
+pulled back in front of the first block between eye and barrel, so a barrel in a wall never shoots through it.
+
+**No vanilla bobbing on the gun.** The 26.3 client multiplies its view bobbing into the projection matrix
+(`GameRenderer.renderLevel`: `bobHurt` and `bobView` on a pose stack, multiplied into the projection), not into
+`ModelViewMat` (that is the camera rotation only). The bob is a translation, a roll about Z and a pitch about X with a
+known structure, so the shader rebuilds the plain perspective from the matrix it is given and projects the rig with
+that: the gun is pinned to the screen while the world bobs, exactly, every frame, on the client, with no server
+estimate and no ping. View Bobbing off on the client = nothing folded in = nothing to undo. A damage tilt or nausea does
+not have the bob's shape and is left alone. `sway.stabilizer.mode: server` keeps the 0.35 server-side estimate for a
+pack without the shader.
+
+Both shaders in the pack (`CoreShaders.java`) were compiled with glslang the way the 26.3 client compiles them (SPIR-V,
+every define set: plain, GLINT, GLINT_SPECIAL, OIT alpha-only, OIT accumulate, ALPHA_CUTOUT); `ViewmodelShaderTest`
+replays the bob recovery in Java on the exact matrices the client builds and recompiles the sources when glslang is
+available. One failing core shader makes a client drop every server pack (0.27 taught that), so the sources are never
+edited without that check.
+
+
 ## 0.34: no sway when looking up and down, no dip when crouching, no gun in walls
 
 **Sway and crouch dip.** The rig's entities ride the player, and a passenger sits at the player's passenger point,
@@ -13,8 +41,8 @@ all. The spacer's height follows the player's pose (standing, sneaking, swimming
 the gun sits at the same pixels looking level, 50° down and 45° up, and when the eye height changes (scale 1.0 to
 0.7, the same mechanism as sneaking). `display.rig.spacer: false` restores the old behaviour.
 
-**Walls.** A uniform scale about the eye leaves the picture unchanged, so the rig shrinks toward the eye when a block
-is in reach. 0.34 makes that invisible: the shrink is instant (no blend), the test looks `scale-margin` (0.6) blocks
+**Walls (0.34-0.35; replaced in 0.36 by the depth partition above).** A uniform scale about the eye leaves the picture unchanged, so the rig shrank toward the eye when a block
+was in reach. 0.34 made that invisible: the shrink is instant (no blend), the test looks `scale-margin` (0.6) blocks
 beyond the gun's reach and from where a moving player will be `scale-lead-ticks` (4) plus their ping ahead, a third
 ray covers the barrel below the view line, the minimum scale is 0.2 (was 0.4, at which a gun pressed against a wall
 still reached into it), and the rig only grows back after the wall has been out of reach for `scale-hold-ticks` (10).
@@ -28,7 +56,7 @@ An old config with `display.rig.scale: 0.4` is changed to 0.2 once.
 | Faster pitch corrections (`pitch-blend-ticks`, sending every tick) | Can only shorten the lag, never remove it: the client draws the new view before the server hears of it. |
 | Predicting the pitch on the server | Mouse movement is not predictable; wrong guesses make it jitter instead of sway. |
 | A held item instead of entities (`anim.mode: baked`) | No sway at all (vanilla draws it), but no per-player `/viewmodel`, no smooth animation blending, and the gun is affected by vanilla bobbing. Still available per gun. |
-| Core shader moving the hand | One failing core shader drops every server pack on 26.3; and a shader has no per-player input. |
+| Core shader moving the hand | One failing core shader drops every server pack on 26.3; and a shader has no per-player input. (0.36 does use a core shader - validated - but for depth and the view bob, which need no per-player input.) |
 | Turning off view bobbing | Client setting; a server cannot change it. Bobbing moves vanilla items too, so it is not the cause. |
 
 ## What was actually wrong (found on a real 26.3 client, 0.30)

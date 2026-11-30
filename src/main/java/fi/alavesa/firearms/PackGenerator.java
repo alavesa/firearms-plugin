@@ -6,6 +6,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import org.bukkit.Material;
 import org.bukkit.configuration.file.YamlConfiguration;
 
 import javax.imageio.ImageIO;
@@ -64,6 +65,7 @@ public final class PackGenerator {
     /** Display mode: model -> its poses (every tick of every clip) for the client-side item_display rig; written to models/poses.bin. */
     private final Map<String, DisplayPoses> displayPoses = new LinkedHashMap<>();
     private final java.util.Set<String> displayGuns = new java.util.HashSet<>();                          // cmd strings whose first-person model is EMPTY (the rig draws the gun)
+    private final java.util.Set<String> displayPartCmds = new java.util.HashSet<>();                      // cmd strings of display-rig part geometry ("<model>__g<suffix>"): tint 0 = the rig marker
     private final Map<String, List<Integer>> cmdTints = new LinkedHashMap<>();                           // part geometry cmd -> tint indices (skin hands)
 
     static final class DisplayPoses {
@@ -199,6 +201,21 @@ public final class PackGenerator {
             if (quads > warnAt) warnings.add("CLIENT MEMORY: " + quads + " baked quads (~" + (quads * 200 / 1048576) + " MB) - a client with the default 2 GB runs out of memory loading this pack (every gun purple/black or a crash). Cut it with guns.yml skip-animations / hide-groups, anim.fps (inspect 10, reload 15), anim.max-frames: biggest first:" + quadsPerModel.entrySet().stream().sorted((a, b) -> Long.compare(b.getValue(), a.getValue())).limit(3).map(e -> " " + e.getKey() + " " + e.getValue() / 1000 + "k").reduce("", String::concat));
         }
         if (reusedWrappersTotal > 0 || heldFrames > 0) report.add("frames: " + reusedWrappersTotal + " part pose(s) shared between frames (one file per distinct pose), " + heldFrames + " sampled frame(s) identical to the previous one held instead of written");
+        for (var fx : FlashPostFx.files().entrySet()) putBytes(fx.getKey(), fx.getValue());   // the flashbang's post effects
+        report.add("flashbang: post effects " + NS + ":flash_1.." + FlashPostFx.LEVELS + " (post shader, no core shader)");
+        // 0.36: the viewmodel core shader (depth partition + view-bob removal for the rig) and, for hold.mode: shell, the
+        // lines shader that hides the envelope's outline. Both glslang-validated for every define set the client uses.
+        boolean vmShader = plugin.getConfig().getBoolean("pack.viewmodel-shader", true);
+        boolean shell = "shell".equalsIgnoreCase(plugin.getConfig().getString("hold.mode", "ahead"));
+        boolean hideLines = shell && plugin.getConfig().getBoolean("hold.shell-hide-outline", true);
+        for (var sh : CoreShaders.files(vmShader, hideLines).entrySet()) putBytes(sh.getKey(), sh.getValue());
+        if (vmShader) report.add("viewmodel shader: core/item.vsh - the first-person rig (tint alpha 254) is drawn in the front 5 % of the depth buffer at its real size, never behind a wall, with the client's view bobbing removed from it (pack.viewmodel-shader)");
+        if (hideLines) report.add("hold shell: core/rendertype_lines.vsh - block outlines nearer than 2.6 blocks are not drawn (the envelope's outline)");
+        if (plugin.getConfig().getBoolean("hold.hide-block", true) && plugin.trigger() != null && plugin.trigger().multiface()) {
+            Material hb = plugin.trigger().holdBlock();
+            for (var hf : CoreShaders.holdBlockFiles(hb.getKey().getKey()).entrySet()) putBytes(hf.getKey(), hf.getValue());
+            report.add("hold block: " + hb.getKey().getKey() + " has no model and no hit sound in this pack (the trigger envelope) - EVERY " + hb.getKey().getKey() + " on this server is invisible to players with the pack");
+        }
         put("pack-report.txt", String.join("\n", report));
         if (!dryRun) try { Files.writeString(new File(plugin.getDataFolder(), "pack-report.txt").toPath(), String.join("\n", report)); } catch (IOException ignored) { }
 
@@ -216,8 +233,6 @@ public final class PackGenerator {
         pack.add("pack", p);
         put("pack.mcmeta", GSON.toJson(pack));
         flashFont();
-        for (var fx : FlashPostFx.files().entrySet()) putBytes(fx.getKey(), fx.getValue());   // the flashbang's post effects
-        report.add("flashbang: post effects " + NS + ":flash_1.." + FlashPostFx.LEVELS + " (post shader, no core shader)");
 
         // anim-index.yml for the plugin
         YamlConfiguration idx = new YamlConfiguration();
@@ -409,6 +424,20 @@ public final class PackGenerator {
                 cases.add(c);
                 continue;
             }
+            if (displayPartCmds.contains(e.getKey())) {
+                // a display-rig part: tint 0 = the rig marker the pack's item shader reads (depth partition + no view bobbing),
+                // then the custom_model_data tints of its skin pixels
+                c.add("model", tinted(e.getValue(), 0));
+                JsonArray ta = new JsonArray();
+                ta.add(dyeTint(CoreShaders.MARK_RIG));
+                List<Integer> pt = cmdTints.get(e.getKey());
+                if (pt != null) for (int g : pt) ta.add(cmdTint(g));
+                c.getAsJsonObject("model").add("tints", ta);
+                String problem = caseProblem(c);
+                if (problem != null) { written.remove(e.getKey()); warnings.add("case '" + e.getKey() + "' left out of the items file: " + problem); continue; }
+                cases.add(c);
+                continue;
+            }
             List<Integer> partTints = cmdTints.get(e.getKey());
             if (partTints != null) {
                 c.add("model", tinted(e.getValue(), 0));
@@ -563,16 +592,21 @@ public final class PackGenerator {
             m.addProperty("type", "minecraft:model");
             m.addProperty("model", NS + ":item/" + part[0]);
             List<Integer> tints = (List<Integer>) part[1];
-            if (!tints.isEmpty()) {
-                JsonArray ta = new JsonArray();
-                for (int g : tints) { JsonObject t = new JsonObject(); t.addProperty("type", "minecraft:custom_model_data"); t.addProperty("index", g); t.addProperty("default", 0xC58C5E); ta.add(t); }
-                m.add("tints", ta);
-            }
+            // tint 0 = the world marker (alpha 253): a gun in anyone's hands / on the ground is never depth-compressed
+            JsonArray ta = new JsonArray();
+            ta.add(dyeTint(CoreShaders.MARK_WORLD));
+            for (int g : tints) ta.add(cmdTint(g));
+            m.add("tints", ta);
             models.add(m);
         }
         comp.add("models", models);
         return comp;
     }
+
+    /** A dye tint with a fixed default colour (the stack never carries dyed_color, so the default IS the colour). */
+    static JsonObject dyeTint(int argb) { JsonObject t = new JsonObject(); t.addProperty("type", "minecraft:dye"); t.addProperty("default", argb); return t; }
+    /** A custom_model_data colour tint (skin pixel g). */
+    static JsonObject cmdTint(int g) { JsonObject t = new JsonObject(); t.addProperty("type", "minecraft:custom_model_data"); t.addProperty("index", g); t.addProperty("default", 0xC58C5E); return t; }
 
     private static JsonObject tinted(String path, int n) {
         JsonObject m = new JsonObject();
@@ -634,44 +668,80 @@ public final class PackGenerator {
         return out.toByteArray();
     }
 
-    /** The 32 connected-texture blood tiles of {@link ModularBloodPuddleManager}: blood/<splat|pool>_<mask 0..15>, each a
-     *  flat two-sided quad (one block when shown at scale 1) with a generated texture, or your own models/blood/<stage>_<mask>.png. */
+    /** The connected-texture blood tiles of {@link ModularBloodPuddleManager}: 32 per texture set (blood.styles) -
+     *  blood/<splat|pool>_<mask 0..15> for the default set, blood/<style>/<splat|pool>_<mask> for the others - each a flat
+     *  two-sided quad (one block at scale 1) with a generated texture, or the artist's own models/blood/<style>/*.png. With
+     *  blood.export-templates every generated tile that has no file yet is written there once, to be edited in place. */
     private void bloodTiles(File dir, Set<String> done) throws IOException {
-        File custom = new File(dir, "blood");
-        int own = 0;
-        for (boolean pool : new boolean[]{false, true}) for (int mask = 0; mask < 16; mask++) {
-            String name = ModularBloodPuddleManager.modelName(pool, mask);
-            if (!done.add(name)) continue;
-            File png = new File(custom, (pool ? "pool" : "splat") + "_" + mask + ".png");
-            byte[] data = png.isFile() ? Files.readAllBytes(png.toPath()) : ModularBloodPuddleManager.tilePng(mask, pool, 7 + mask * 2L + (pool ? 1 : 0));
-            if (png.isFile()) own++;
-            String texPath = "assets/" + NS + "/textures/item/" + path(name) + ".png";
-            files.put(texPath, data);
-            animatedTexture(png, data, texPath, null);
-            JsonObject model = new JsonObject();
-            JsonObject tex = new JsonObject();
-            tex.addProperty("0", NS + ":item/" + path(name));
-            tex.addProperty("particle", NS + ":item/" + path(name));
-            model.add("textures", tex);
-            JsonArray elements = new JsonArray();
-            JsonObject e = new JsonObject();
-            e.add("from", arr(0, 0, 7.99));
-            e.add("to", arr(16, 16, 8.01));
-            JsonObject faces = new JsonObject();
-            // the item display renderer turns the item 180 degrees about Y: the NORTH face is the one seen from outside the block
-            JsonObject north = new JsonObject(); north.add("uv", arr(0, 0, 16, 16)); north.addProperty("texture", "#0"); faces.add("north", north);
-            JsonObject south = new JsonObject(); south.add("uv", arr(16, 0, 0, 16)); south.addProperty("texture", "#0"); faces.add("south", south);
-            e.add("faces", faces);
-            elements.add(e);
-            model.add("elements", elements);
-            JsonObject disp = new JsonObject();
-            disp.add("fixed", transform(new double[]{0, 0, 0}, new double[]{0, 0, 0}, new double[]{1, 1, 1}));
-            model.add("display", disp);
-            put("assets/" + NS + "/models/item/" + path(name) + ".json", GSON.toJson(model));
-            cmdToModel.put(name, path(name));
-            cmdKind.put(name, "blood");
+        int own = 0, exported = 0;
+        List<ModularBloodPuddleManager.Style> styles = ModularBloodPuddleManager.styles(plugin.getConfig());
+        boolean export = plugin.getConfig().getBoolean("blood.export-templates", true) && !dryRun;
+        List<String> names = new ArrayList<>();
+        for (ModularBloodPuddleManager.Style style : styles) {
+            names.add(style.name());
+            for (boolean pool : new boolean[]{false, true}) for (int mask = 0; mask < 16; mask++) {
+                String name = ModularBloodPuddleManager.modelName(style.name(), pool, mask);
+                if (!done.add(name)) continue;
+                File png = ModularBloodPuddleManager.textureFile(dir, style.name(), pool, mask);
+                byte[] data;
+                if (png.isFile()) { data = Files.readAllBytes(png.toPath()); own++; }
+                else {
+                    data = ModularBloodPuddleManager.tilePng(mask, pool, 7 + mask * 2L + (pool ? 1 : 0) + 97L * names.size(), style);
+                    if (export) {
+                        try { png.getParentFile().mkdirs(); Files.write(png.toPath(), data); exported++; }
+                        catch (IOException e) { warnings.add("blood: could not write the template " + png.getPath() + ": " + e.getMessage()); }
+                    }
+                }
+                String texPath = "assets/" + NS + "/textures/item/" + path(name) + ".png";
+                files.put(texPath, data);
+                animatedTexture(png, data, texPath, null);
+                JsonObject model = new JsonObject();
+                JsonObject tex = new JsonObject();
+                tex.addProperty("0", NS + ":item/" + path(name));
+                tex.addProperty("particle", NS + ":item/" + path(name));
+                model.add("textures", tex);
+                JsonArray elements = new JsonArray();
+                JsonObject e = new JsonObject();
+                e.add("from", arr(0, 0, 7.99));
+                e.add("to", arr(16, 16, 8.01));
+                JsonObject faces = new JsonObject();
+                // the item display renderer turns the item 180 degrees about Y: the NORTH face is the one seen from outside the block
+                JsonObject north = new JsonObject(); north.add("uv", arr(0, 0, 16, 16)); north.addProperty("texture", "#0"); faces.add("north", north);
+                JsonObject south = new JsonObject(); south.add("uv", arr(16, 0, 0, 16)); south.addProperty("texture", "#0"); faces.add("south", south);
+                e.add("faces", faces);
+                elements.add(e);
+                model.add("elements", elements);
+                JsonObject disp = new JsonObject();
+                disp.add("fixed", transform(new double[]{0, 0, 0}, new double[]{0, 0, 0}, new double[]{1, 1, 1}));
+                model.add("display", disp);
+                put("assets/" + NS + "/models/item/" + path(name) + ".json", GSON.toJson(model));
+                cmdToModel.put(name, path(name));
+                cmdKind.put(name, "blood");
+            }
         }
-        report.add("blood: 32 connected puddle tiles (blood/splat_0..15, blood/pool_0..15)" + (own > 0 ? ", " + own + " of them your own models/blood/*.png" : " - drop models/blood/<splat|pool>_<mask>.png to replace any"));
+        if (export) {
+            File readme = new File(new File(dir, "blood"), "README.txt");
+            if (!readme.isFile()) {
+                try {
+                    readme.getParentFile().mkdirs();
+                    Files.writeString(readme.toPath(), String.join("\n",
+                        "Blood puddle tiles (ModularBloodPuddleManager).",
+                        "",
+                        "One folder per texture set (\"style\", config.yml blood.styles): default/ (also accepted directly in this folder), fresh/, dried/.",
+                        "Each set has 32 PNGs: splat_<mask>.png (the thin stain) and pool_<mask>.png (the dense pool), mask 0..15 = which",
+                        "neighbours of the tile exist: 1 = up/north, 2 = right/east, 4 = down/south, 8 = left/west (a floor tile's up is",
+                        "north; a wall tile's up is up). A connected side must reach the tile edge opaque in the middle (the seam), an open",
+                        "side must be fully transparent on its edge row. Any size is fine (16x16 generated); a vertical strip of square frames",
+                        "becomes an animated texture (frame time from a .png.mcmeta next to it, or 2 ticks).",
+                        "",
+                        "The files here were written by /firearms pack from the generated tiles. Edit them and run /firearms pack again;",
+                        "delete a file to get the generated one back. A new set: add its name to blood.styles and drop its 32 files into",
+                        "models/blood/<name>/ (missing files fall back to the generated default look)."), StandardCharsets.UTF_8);
+                } catch (IOException ignored) { }
+            }
+        }
+        report.add("blood: " + (32 * names.size()) + " connected puddle tiles in " + names.size() + " texture set(s) " + names + (own > 0 ? ", " + own + " of them your own models/blood/**.png" : "")
+            + (exported > 0 ? ", " + exported + " generated tile(s) written to models/blood/<style>/ to edit" : ""));
     }
 
     private void model(File dir, String name, String kind, Set<String> done) throws IOException {
@@ -1608,6 +1678,7 @@ public final class PackGenerator {
             String cmd = name + "__g" + part.suffix;
             dp.partCmd.add(cmd); dp.partVariant.add(part.variant); dp.partK.add(part.k); dp.partPivot.add(part.pivot.clone());
             cmdToModel.put(cmd, part.geomPath());
+            displayPartCmds.add(cmd);
             if (!part.tints.isEmpty()) cmdTints.put(cmd, new ArrayList<>(part.tints));
         }
         if (fpRaw != null) { dp.fpRotation = vec(fpRaw.get("rotation")); dp.fpTranslation = vec(fpRaw.get("translation")); dp.fpScale = fpRaw.has("scale") ? vec(fpRaw.get("scale")) : new double[]{1, 1, 1}; }
@@ -2493,13 +2564,17 @@ public final class PackGenerator {
                     }
                     if (cullHidden && myBox != null && faceBuried(myBox, fi, c, boxes)) { hiddenFacesDropped++; continue; }
                     JsonObject face = new JsonObject();
+                    // Tint slot 0 of every geometry is the MARKER (CoreShaders): the item model that shows the geometry gives it
+                    // a dye tint whose alpha says "first-person rig" (254) or "a gun in the world" (253); the pack's item
+                    // shader reads that alpha. The skin pixels of the hands keep their own custom_model_data tints after it.
                     if (c.tint >= 0) {
                         face.add("uv", arr(0, 0, 16, 16));
                         face.addProperty("texture", "#skin");
-                        face.addProperty("tintindex", localTint++);
+                        face.addProperty("tintindex", 1 + localTint++);
                     } else if (part.variant == 4) {
                         face.add("uv", arr(0, 0, 16, 16));
                         face.addProperty("texture", "#flash");
+                        face.addProperty("tintindex", 0);
                     } else {
                         Integer idx = texIdx(bf, texIndex);
                         if (idx == null) idx = 0;
@@ -2507,6 +2582,7 @@ public final class PackGenerator {
                         double[] uv = bf.has("uv") ? vec4(bf.get("uv")) : new double[]{0, 0, res[0], res[1]};
                         face.add("uv", arr(uv[0] * 16 / res[0], uv[1] * 16 / res[1], uv[2] * 16 / res[0], uv[3] * 16 / res[1]));
                         face.addProperty("texture", "#" + idx);
+                        face.addProperty("tintindex", 0);
                         if (bf.has("rotation")) face.addProperty("rotation", (int) num(bf.get("rotation"), 0));
                     }
                     faces.add(f, face);

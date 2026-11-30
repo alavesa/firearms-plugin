@@ -43,7 +43,7 @@ public record GunType(
     java.util.List<String> hideGroups,  // .bbmodel group names (or patterns with *) left out of the pack: spare magazines, alternative stocks...
     java.util.List<String> skipAnimations,  // .bbmodel animation names (or patterns with *) not baked at all, e.g. [*_semi*]
     double knockback,       // push on the SHOOTER per shot, blocks per tick against the aim (added to their motion: a nudge, not a stop)
-    String fireDetect,      // how a held trigger is detected: "barrier" (client-side mining stream, the default) or "rhythm" (tap cadence only)
+    String fireDetect,      // how a held trigger is detected: "hold" (the barrier-free mining-stream trigger, the default; "barrier" = the same) or "rhythm" (tap cadence only)
     double shake,           // camera shake per shot: random extra yaw/pitch jitter in degrees over the recoil ticks, returning to centre
     org.bukkit.configuration.ConfigurationSection aimPose,  // guns.yml aim-pose: the fixed aim-state transform A of the display rig (offset/rotation/scale in view space)
     org.bukkit.configuration.ConfigurationSection sway      // guns.yml sway: per-gun sway / crouch cant / sprint carry / aim-transition overrides (ComposableWeaponAnimator); null = config.yml sway:

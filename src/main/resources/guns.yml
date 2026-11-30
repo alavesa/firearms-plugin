@@ -60,8 +60,9 @@
 #  sway           per-gun overrides of config.yml sway: - the same keys, e.g.
 #                   sway: { cant: { degrees: 35 }, sprint: { rotation: [10, 35, 8] }, walk: { scale: 0.7 }, aim-transition-ticks: 3 }
 #                 Set it in game, live, without a pack rebuild:  /firearms pose <gun> aim offset|rotate|scale|reset ...
-#  fire-detect    barrier (default: the client-side mining barrier reads a held trigger) | rhythm (no barrier; two taps
-#                 within config hold.rhythm-window-ticks = held, keeps firing while taps keep coming) - EXPERIMENTAL
+#  fire-detect    hold (default: the barrier-free trigger - the client's mining stream on a zero-collision client-side
+#                 envelope reads a held button; config hold:) | rhythm (no envelope; two taps within config
+#                 hold.rhythm-window-ticks = held, keeps firing while taps keep coming) - EXPERIMENTAL. "barrier" = hold.
 #  shake          camera shake per shot in degrees: random yaw/pitch jitter over the recoil ticks that lands back on centre
 guns:
   pistol:
@@ -177,7 +178,7 @@ guns:
     model: experimental
     weight: 3.0
     fire-mode: "semi,auto"
-    fire-detect: rhythm    # tap cadence instead of the barrier
+    fire-detect: rhythm    # tap cadence instead of the hold envelope
     shake: 1.2             # camera shake, degrees
     fire-rate: 9
     damage: 5.0

@@ -45,8 +45,11 @@ final class ComposableWeaponAnimator {
         double lastDist;
     }
 
-    /** What the rest of the plugin knows about the player this tick. */
-    record Inputs(boolean aiming, boolean sneaking, boolean sprinting, boolean firedRecently, boolean clipPlaying, int pingMs) { }
+    /** What the rest of the plugin knows about the player this tick. {@code locomotionSway} is the player's own switch
+     *  (/viewmodel bobbing off = a client with View Bobbing off): false zeroes the walk / run sway, nothing else. */
+    record Inputs(boolean aiming, boolean sneaking, boolean sprinting, boolean firedRecently, boolean clipPlaying, int pingMs, boolean locomotionSway) {
+        Inputs(boolean aiming, boolean sneaking, boolean sprinting, boolean firedRecently, boolean clipPlaying, int pingMs) { this(aiming, sneaking, sprinting, firedRecently, clipPlaying, pingMs, true); }
+    }
 
     private final FirearmsPlugin plugin;
     private final Map<UUID, State> states = new HashMap<>();
@@ -92,6 +95,11 @@ final class ComposableWeaponAnimator {
     }
 
     boolean enabled() { return plugin.getConfig().getBoolean("sway.enabled", true); }
+    /** shader (default: the pack's item shader cancels the client's view bobbing on the rig), server (the 0.35 estimate), off. */
+    String stabilizerMode() {
+        String m = plugin.getConfig().getString("sway.stabilizer.mode", plugin.getConfig().getBoolean("pack.viewmodel-shader", true) ? "shader" : "server");
+        return m == null ? "shader" : m.trim().toLowerCase(java.util.Locale.ROOT);
+    }
 
     // ------------------------------------------------------------------ maths
 
@@ -166,8 +174,12 @@ final class ComposableWeaponAnimator {
         Quaternionf rot = st.rotation.identity();
         if (!enabled()) { st.stabiliser.identity(); return; }
         double aimT = aimT(st), cantE = cantT(st);
-        double swayScale = (1 - aimT * (1 - cfg(gun, "aim-multiplier", 0.25))) * (1 - cantE * (1 - cfg(gun, "cant.sway-multiplier", 0.6)));
+        // on the sights the gun is dead still (aim-multiplier 0 since 0.36): no breathing, no walk / run sway; the crouch
+        // cant and the sprint carry have already faded out by then, and reload / inspect clips play on regardless
+        double swayScale = (1 - aimT * (1 - Math.max(0, cfg(gun, "aim-multiplier", 0.0)))) * (1 - cantE * (1 - cfg(gun, "cant.sway-multiplier", 0.6)));
         double loco = Math.min(1, st.walkW + st.runW);
+        // a player whose client has View Bobbing off (they told us: /viewmodel bobbing off) gets no locomotion sway at all
+        double locoOn = in.locomotionSway() ? 1.0 : 0.0;
 
         // idle breathing: slow pitch / vertical drift, fading out as the player starts to move
         double idleA = (1 - loco) * swayScale * cfg(gun, "idle.scale", 1.0);
@@ -178,7 +190,7 @@ final class ComposableWeaponAnimator {
             rot.rotateZ((float) Math.toRadians(cfg(gun, "idle.roll", 0.15) * Math.sin(st.breathPhase * 0.5) * idleA));
         }
         // walking / running: a figure-8 (x = A cos t, y = B sin 2t) with roll on the lateral and pitch on the vertical beat
-        double wA = st.walkW * (1 - st.runW) * swayScale * cfg(gun, "walk.scale", 1.0), rA = st.runW * swayScale * cfg(gun, "run.scale", 1.0);
+        double wA = st.walkW * (1 - st.runW) * swayScale * locoOn * cfg(gun, "walk.scale", 1.0), rA = st.runW * swayScale * locoOn * cfg(gun, "run.scale", 1.0);
         if (wA + rA > 1e-4) {
             double[] wa = cfg3(gun, "walk.amplitude", new double[]{0.012, 0.008, 0.0}), ra = cfg3(gun, "run.amplitude", new double[]{0.024, 0.016, 0.006});
             double c = Math.cos(st.walkPhase), s1 = Math.sin(st.walkPhase), s2 = Math.sin(2 * st.walkPhase);
@@ -199,8 +211,10 @@ final class ComposableWeaponAnimator {
             off.add((float) (co[0] * cantE), (float) (co[1] * cantE), (float) (co[2] * cantE));
             rot.mul(new Quaternionf().rotateZ((float) Math.toRadians(cfg(gun, "cant.degrees", 40) * cantE)));
         }
-        // the counter view-bob: the client's predicted bobView, inverted
-        if (cfgBool(gun, "stabilizer.enabled", true) && st.bob.active()) {
+        // the counter view-bob. Since 0.36 the pack's item shader removes the client's bobbing from the rig exactly, on the
+        // client, every frame (sway.stabilizer.mode: shader) - the server-side estimate (mode: server, the 0.35 way, a ping
+        // behind) remains for a server that ships the pack without the core shader.
+        if ("server".equalsIgnoreCase(stabilizerMode()) && cfgBool(gun, "stabilizer.enabled", true) && st.bob.active()) {
             double lead = cfg(gun, "stabilizer.lead-ticks", -1);
             if (lead < 0) lead = 1 + Math.min(10, in.pingMs() / 50.0);
             st.stabiliser.set(st.bob.counter(lead, Math.max(0, Math.min(1.5, cfg(gun, "stabilizer.strength", 1.0)))));

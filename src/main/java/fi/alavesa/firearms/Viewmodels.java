@@ -24,10 +24,13 @@ import java.util.concurrent.ConcurrentHashMap;
  * Stored in plugins/Firearms/viewmodels.yml.
  */
 public final class Viewmodels implements org.bukkit.command.CommandExecutor, TabCompleter {
-    /** One player's offset in sixteenths of a block: right, up, forward. */
+    /** One player's offset in sixteenths of a block: right, up, forward - and their locomotion-sway switch. */
     public static final class Setting {
         public double x, y, z;
-        boolean isDefault() { return x == 0 && y == 0 && z == 0; }
+        /** false = this player's client has View Bobbing off (they said so with /viewmodel bobbing off): no walk / run sway
+         *  on their gun. A server cannot read that client option, so it is the player's own switch. */
+        public boolean bobbing = true;
+        boolean isDefault() { return x == 0 && y == 0 && z == 0 && bobbing; }
     }
 
     static final double MAX = 5.0;
@@ -59,19 +62,28 @@ public final class Viewmodels implements org.bukkit.command.CommandExecutor, Tab
             var sec = y.getConfigurationSection(id);
             if (sec == null) continue;
             // 0.26 wrote per-gun sections ("*" / gun id, in blocks); only the "*" one is carried over, in pixels
-            if (sec.contains("x")) read(u, sec.getDouble("x"), sec.getDouble("y"), sec.getDouble("z"));
-            else if (sec.getConfigurationSection("*") != null) { var g = sec.getConfigurationSection("*"); read(u, g.getDouble("x") * 16, g.getDouble("y") * 16, g.getDouble("z") * 16); }
+            if (sec.contains("x")) read(u, sec.getDouble("x"), sec.getDouble("y"), sec.getDouble("z"), sec.getBoolean("bobbing", true));
+            else if (sec.getConfigurationSection("*") != null) { var g = sec.getConfigurationSection("*"); read(u, g.getDouble("x") * 16, g.getDouble("y") * 16, g.getDouble("z") * 16, true); }
         }
     }
-    private void read(UUID u, double x, double y, double z) {
-        Setting s = new Setting(); s.x = clamp(x); s.y = clamp(y); s.z = clamp(z);
+    private void read(UUID u, double x, double y, double z, boolean bobbing) {
+        Setting s = new Setting(); s.x = clamp(x); s.y = clamp(y); s.z = clamp(z); s.bobbing = bobbing;
         if (!s.isDefault()) settings.put(u, s);
     }
 
     private void save() {
         YamlConfiguration y = new YamlConfiguration();
-        for (var e : settings.entrySet()) { String k = e.getKey().toString(); y.set(k + ".x", e.getValue().x); y.set(k + ".y", e.getValue().y); y.set(k + ".z", e.getValue().z); }
+        for (var e : settings.entrySet()) { String k = e.getKey().toString(); y.set(k + ".x", e.getValue().x); y.set(k + ".y", e.getValue().y); y.set(k + ".z", e.getValue().z); if (!e.getValue().bobbing) y.set(k + ".bobbing", false); }
         try { y.save(file); } catch (Exception ex) { plugin.getLogger().warning("viewmodels.yml could not be saved: " + ex.getMessage()); }
+    }
+
+    /** The player's locomotion-sway switch (/viewmodel bobbing on|off, /firearms bobbing on|off). */
+    public void setBobbing(Player p, boolean on) {
+        Setting s = settings.get(p.getUniqueId());
+        if (s == null) { s = new Setting(); settings.put(p.getUniqueId(), s); }
+        s.bobbing = on;
+        if (s.isDefault()) settings.remove(p.getUniqueId());
+        save();
     }
 
     @Override
@@ -91,7 +103,8 @@ public final class Viewmodels implements org.bukkit.command.CommandExecutor, Tab
         if (args.length == 0 || args[0].equalsIgnoreCase("help")) { help(p); return true; }
         if (!apply(p, args)) { help(p); return true; }
         Setting now = of(p);
-        p.sendMessage(Component.text("Viewmodel offset: right " + fmt(now.x) + ", up " + fmt(now.y) + ", forward " + fmt(now.z) + (now.isDefault() ? " (stock)" : ""), NamedTextColor.GREEN));
+        if (args[0].equalsIgnoreCase("bobbing") || args[0].equalsIgnoreCase("sway")) return true;
+        p.sendMessage(Component.text("Viewmodel offset: right " + fmt(now.x) + ", up " + fmt(now.y) + ", forward " + fmt(now.z) + (now.isDefault() ? " (stock)" : "") + (now.bobbing ? "" : "; walk/run sway off"), NamedTextColor.GREEN));
         GunType held = plugin.registry.gunOf(p.getInventory().getItemInMainHand());
         if (held != null && !plugin.registry.displayMode(held.model()))
             p.sendMessage(Component.text("(" + held.id() + " is not on the display rig - its first person is baked into the pack. Guns follow /viewmodel in display mode: config anim.mode: display, then /firearms pack.)", NamedTextColor.GRAY));
@@ -104,6 +117,16 @@ public final class Viewmodels implements org.bukkit.command.CommandExecutor, Tab
         int i = sub.equals("offset") || sub.equals("set") ? 1 : 0;
         if (sub.equals("reset")) { settings.remove(p.getUniqueId()); }
         else if (sub.equals("show") || sub.equals("get")) { }
+        else if (sub.equals("bobbing") || sub.equals("sway")) {
+            if (args.length < 2) return false;
+            String v = args[1].toLowerCase(Locale.ROOT);
+            boolean on = v.equals("on") || v.equals("true") || v.equals("yes");
+            if (!on && !(v.equals("off") || v.equals("false") || v.equals("no"))) return false;
+            setBobbing(p, on);
+            p.sendMessage(Component.text(on ? "Walk / run sway on your gun: ON (your client has View Bobbing on)." : "Walk / run sway on your gun: OFF (matches a client with View Bobbing off; aiming, crouch cant, reload and inspect are unchanged).", NamedTextColor.GREEN));
+            plugin.rig().refresh(p);
+            return true;
+        }
         else {
             if (args.length < i + 3) return false;
             Setting s = new Setting();
@@ -121,7 +144,7 @@ public final class Viewmodels implements org.bukkit.command.CommandExecutor, Tab
 
     private void help(Player p) {
         p.sendMessage(Component.text("/viewmodel <right> <up> <forward>   move your guns on screen; each -5..5, 1 = one sixteenth of a block (a model pixel)", NamedTextColor.YELLOW));
-        p.sendMessage(Component.text("/viewmodel reset   |   /viewmodel show", NamedTextColor.YELLOW));
+        p.sendMessage(Component.text("/viewmodel reset   |   /viewmodel show   |   /viewmodel bobbing on|off   (off = your client has View Bobbing off: no walk / run sway)", NamedTextColor.YELLOW));
         p.sendMessage(Component.text("Yours only, every gun, applied at once; no pack reload.", NamedTextColor.GRAY));
     }
 
@@ -130,7 +153,8 @@ public final class Viewmodels implements org.bukkit.command.CommandExecutor, Tab
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
         List<String> out = new ArrayList<>();
-        if (args.length == 1) out.addAll(List.of("0", "reset", "show"));
+        if (args.length == 1) out.addAll(List.of("0", "reset", "show", "bobbing"));
+        else if (args.length == 2 && args[0].equalsIgnoreCase("bobbing")) out.addAll(List.of("on", "off"));
         else if (args.length <= 3) out.add("0");
         String last = args.length == 0 ? "" : args[args.length - 1].toLowerCase(Locale.ROOT);
         out.removeIf(x -> !x.startsWith(last));

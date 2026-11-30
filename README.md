@@ -2,7 +2,7 @@
 
 Ray-based guns plugin for Paper 26.3 (compiled against the 1.21.4 API; the first-person rig, viewmodel and aiming verified on a real 26.3 client in 0.30).
 
-- LEFT-click fires; **hold** left on an AUTO gun to spray (client-side barrier "mining stream" hold detection), SEMI = one per click
+- LEFT-click fires; **hold** left on an AUTO gun to spray (0.36: barrier-free trigger - the client's mining stream on a zero-collision client-side envelope, read by a press / sustain / release state machine), SEMI = one per click
 - **F** reloads: magazine swap, or one round at a time for pump-action guns (shooting interrupts and keeps what was loaded)
 - Ammo count shown on the item's durability bar
 - Weapon weight (walk-speed penalty), accuracy (hip / aim / moving / sprint / air), packet-driven smooth recoil
@@ -12,6 +12,7 @@ Ray-based guns plugin for Paper 26.3 (compiled against the 1.21.4 API; the first
 - Craters (bullet holes) as ItemDisplays you texture
 - `.bbmodel` → resource pack: drop Blockbench files in `plugins/Firearms/models/`, run `/firearms pack`; first person is a client-side item_display rig (display mode, default since 0.27), so post effects reach the gun and `/viewmodel` moves it per player
 - Aiming on the rig: each player's hip pose blends to one shared aim pose and back, interpolated by the client, tuned live with `/firearms pose <gun> aim ...`; animated blood/hole textures via .mcmeta
+- 0.36: the rig at its real size, never behind a wall (core item shader: depth partition, glslang-validated) and never bobbing with the world (the client's view bob is removed from the rig in the shader); dead still on the sights; `/viewmodel bobbing off` for clients with View Bobbing off; blood in three texture sets (default, fresh, dried) exported to `models/blood/<style>/` to edit
 - 0.35: composable sway (counter view-bob, idle / walk / run figure-8, crouch side-cant, sprint carry, eased per-gun aim transition, inspect + aim at once), connected blood puddle tiles on any block face (slabs, snow, walls, ceilings), hands auto-remapped onto the holder's skin
 - Smooth eased camera recoil (rotation packets only), camera shake; flashbang as per-player post effects (0.35: white-out, blur, drained colour that fade level by level - a post shader, never a core shader) plus a full-screen font glyph for the hard white
 - Grenades: frag, incendiary, smoke, flashbang; an `experimental` gun where new features (rhythm fire detection, camera shake) are tried first; `/firearms rig` + docs/VIEWMODEL.md for viewmodel troubleshooting

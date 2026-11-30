@@ -166,7 +166,7 @@ cubes with a fixed display transform per context; the item model definition (`mi
 over a number of ticks). Neither applies to the item in a player's hand, so a first-person animation made of
 item models is always a sequence of baked frames - every vanilla-compatible gun system (OBJMC/viewmodel data
 packs, TaCZ-style packs converted to custom_model_data) does exactly that. Display entities could animate a gun
-with real interpolation, but they are world entities: they clip into walls near the camera, scale with the FOV
+with real interpolation, but they are world entities: they scale with the FOV (0.36: the pack's item shader keeps them in front of walls)
 setting, show up floating in F5 for everyone, cannot use the player's skin for hands, and need a stream of
 packets per bone per player. That is a different renderer, not a smaller pack, so the plugin stays with item
 models and makes the frames cheap instead.
@@ -245,7 +245,7 @@ the holder's colours).
 
 What the rig cannot do, because the gun becomes a world entity instead of the held item:
 
-- it is drawn in the world, so it clips into a wall you stand against (the vanilla hand draws over the world);
+- it is drawn in the world (since 0.36 the pack's item shader draws the rig in the front slice of the depth buffer, so it no longer clips into a wall you stand against);
 - it scales with the FOV setting and the sprint FOV change (the vanilla hand uses a fixed 70);
 - the player sees it floating in front of the third-person camera in F5 (nobody else ever sees it);
 - every moving part is one packet per tick to that player (a 128-part rifle reloading = 128 small packets a

@@ -33,9 +33,10 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 
 /**
- * Trigger, reload, recoil and first-person clips. Firing is driven by ARM SWINGS: one per click normally,
- * one per TICK while LEFT is held on the hold-detect barrier (see HoldDetector) - so an AUTO gun sprays at
- * its fire-rate for as long as the button is down and a SEMI gun fires once per press.
+ * Trigger, reload, recoil and first-person clips. Firing is driven by the trigger state machine of
+ * {@link BarrierFreeTriggerController}: a left click presses it, the per-tick swings of the client's mining stream
+ * (on the zero-collision envelope) sustain it, an ABORT releases it. An AUTO gun fires at its fire rate for as long as
+ * the trigger reads held ({@link #tick}), a SEMI gun once per press.
  */
 public final class FireController implements Listener {
 
@@ -84,6 +85,7 @@ public final class FireController implements Listener {
         GunType gun = registry.gunOf(item);
         if (gun == null) return;
         event.setCancelled(true);
+        if (plugin.trigger() != null) plugin.trigger().sustain(p);
         trigger(p, gun, item);
     }
 
@@ -97,9 +99,10 @@ public final class FireController implements Listener {
         boolean right = event.getAction() == Action.RIGHT_CLICK_AIR || event.getAction() == Action.RIGHT_CLICK_BLOCK;
         if (gun != null) {
             if (left) {
-                // Never cancel a left-click on an AIR block: that is the client mining the hold-detect barrier,
-                // and Paper answers a cancelled one by re-sending the real block (which deletes the barrier).
+                // Never cancel a left-click on an AIR block: that is the client mining the trigger envelope (a
+                // client-side block), and Paper answers a cancelled one by re-sending the real block, which deletes the cell.
                 if (event.getClickedBlock() == null || !event.getClickedBlock().getType().isAir()) event.setCancelled(true);
+                if (plugin.trigger() != null) plugin.trigger().press(p);
                 trigger(p, gun, item);
             } else if (right) {
                 event.setCancelled(true);
@@ -463,7 +466,7 @@ public final class FireController implements Listener {
         // CREATIVE mode: the client sends "clear the source slot" and "set slot 40" as two separate packets. Cancelling the
         // second one deleted the gun (the first had already gone through) - so let it land and bounce it back next tick.
         if (event instanceof org.bukkit.event.inventory.InventoryCreativeEvent) {
-            if (offhandSlot && movingGun) plugin.getServer().getScheduler().runTask(plugin, () -> HoldDetector.bounceOffhandGun(p, registry));
+            if (offhandSlot && movingGun) plugin.getServer().getScheduler().runTask(plugin, () -> BarrierFreeTriggerController.bounceOffhandGun(p, registry));
             return;
         }
         if (event.getClick() == org.bukkit.event.inventory.ClickType.SWAP_OFFHAND && (movingGun || holdingGun || registry.gunOf(p.getInventory().getItemInOffHand()) != null)) { event.setCancelled(true); return; }
@@ -576,6 +579,14 @@ public final class FireController implements Listener {
             if (held != null) lastPos.put(pl.getUniqueId(), pl.getLocation().toVector()); else lastPos.remove(pl.getUniqueId());
             if (held != null && registry.displayMode(held.model()) && !plugin.rig().showing(pl)) plugin.rig().show(pl, held, pl.getInventory().getItemInMainHand());   // given / joined holding it
         }
+        // The held trigger: an AUTO gun keeps firing at its rate while the trigger state machine reads held - through the
+        // one-tick gaps between envelope cells and a lagging swing or two (momentum), never past an ABORT for long.
+        if (plugin.trigger() != null) for (Player p : plugin.getServer().getOnlinePlayers()) {
+            ItemStack item = p.getInventory().getItemInMainHand();
+            GunType gun = registry.gunOf(item);
+            if (gun == null || gun.rhythm() || !registry.isAuto(item, gun)) continue;
+            if (plugin.trigger().held(p)) fire(p, gun, item);
+        }
         // Rhythm guns: keep firing while taps keep arriving inside the window (the cadence stands in for a held button).
         int window = Math.max(1, plugin.getConfig().getInt("hold.rhythm-window-ticks", 6));
         for (UUID id : new ArrayList<>(rhythmActive)) {
@@ -593,8 +604,8 @@ public final class FireController implements Listener {
             Integer seen = aimSeen.get(id);
             ItemStack item = p.getInventory().getItemInMainHand();
             GunType gun = registry.gunOf(item);
-            // While the trigger is held the client is "mining" the hold barrier and sends NO right-clicks (it does not use
-            // items while destroying a block), so the sight used to drop mid-spray: a live trigger stream keeps the aim.
+            // While the trigger is held the client is "mining" the trigger envelope and sends NO right-clicks (it does not
+            // use items while destroying a block), so the sight used to drop mid-spray: a live trigger stream keeps the aim.
             Integer ls = lastSwingTick.get(id);
             boolean firing = (ls != null && now - ls <= timeout) || forcedAim.contains(id);
             if (gun == null || seen == null || (now - seen > timeout && !firing)) { exitAim(p, gun, item, true); continue; }

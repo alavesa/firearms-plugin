@@ -67,8 +67,54 @@ public final class ModularBloodPuddleManager implements Listener {
 
     static final class Cell {
         final Key key; final double coord;     // coord = world coordinate of the surface along the face's normal axis
+        final String style;                    // texture set of this puddle (blood.styles); neighbours join up only within one style
         double volume; boolean drying; int born; UUID entity; String model;
-        Cell(Key key, double coord, int born) { this.key = key; this.coord = coord; this.born = born; }
+        Cell(Key key, double coord, int born, String style) { this.key = key; this.coord = coord; this.born = born; this.style = style; }
+    }
+
+    /**
+     * A texture set ("style") of the 32 tiles. Three are built in and generated; any style listed in blood.styles whose
+     * textures lie in models/blood/&lt;style&gt;/ is used as drawn (the default style's files may also sit in models/blood/
+     * itself, as in 0.35). /firearms pack writes every generated tile into those folders once (blood.export-templates), so
+     * a texture artist starts from the real tiles instead of a blank. Colours are the pool / splat base RGB, alphas the
+     * opacity of the two stages, spatter the density of the dots around a lone splat, wobble the rim waviness, shine > 0 a
+     * wet highlight (fresh blood), shine < 0 flaked-off pixels (dried blood).
+     */
+    public record Style(String name, double weight, int poolR, int poolG, int poolB, int splatR, int splatG, int splatB,
+                        int poolAlpha, int splatAlpha, double spatter, double wobble, double shine) {
+        public Style withWeight(double w) { return new Style(name, w, poolR, poolG, poolB, splatR, splatG, splatB, poolAlpha, splatAlpha, spatter, wobble, shine); }
+    }
+    public static final Map<String, Style> BUILTIN = new java.util.LinkedHashMap<>();
+    static {
+        BUILTIN.put("default", new Style("default", 1.0, 118, 8, 10, 150, 16, 18, 242, 205, 0.14, 1.0, 0.0));
+        BUILTIN.put("fresh",   new Style("fresh",   1.0, 168, 12, 16, 198, 28, 30, 236, 215, 0.24, 1.0, 0.35));    // bright, wet, glossy, spattery
+        BUILTIN.put("dried",   new Style("dried",   0.6, 84, 24, 16, 104, 38, 26, 230, 190, 0.08, 0.8, -0.3));   // brown-red, matte, flaking rim
+    }
+    /** The styles in use, from config blood.styles (names) and blood.style-weights; unknown names get the default palette
+     *  (their textures are expected in models/blood/&lt;name&gt;/). Never empty. */
+    public static List<Style> styles(org.bukkit.configuration.Configuration cfg) {
+        List<String> names = cfg == null ? List.of() : cfg.getStringList("blood.styles");
+        if (names == null || names.isEmpty()) names = new ArrayList<>(BUILTIN.keySet());
+        List<Style> out = new ArrayList<>();
+        for (String raw : names) {
+            if (raw == null) continue;
+            String n = raw.trim().toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z0-9_]", "_");
+            if (n.isEmpty()) continue;
+            Style base = BUILTIN.getOrDefault(n, BUILTIN.get("default"));
+            double w = cfg != null && cfg.contains("blood.style-weights." + n) ? cfg.getDouble("blood.style-weights." + n) : base.weight();
+            out.add(new Style(n, Math.max(0, w), base.poolR(), base.poolG(), base.poolB(), base.splatR(), base.splatG(), base.splatB(), base.poolAlpha(), base.splatAlpha(), base.spatter(), base.wobble(), base.shine()));
+        }
+        if (out.isEmpty()) out.add(BUILTIN.get("default"));
+        return out;
+    }
+    /** A style by weight (blood.styles / blood.style-weights). */
+    public String pickStyle() {
+        List<Style> all = styles(plugin.getConfig());
+        double total = 0; for (Style st : all) total += st.weight();
+        if (total <= 0) return all.get(0).name();
+        double r = ThreadLocalRandom.current().nextDouble() * total;
+        for (Style st : all) { r -= st.weight(); if (r <= 0) return st.name(); }
+        return all.get(all.size() - 1).name();
     }
 
     private final FirearmsPlugin plugin;
@@ -105,39 +151,43 @@ public final class ModularBloodPuddleManager implements Listener {
         World w = target.getWorld();
         w.spawnParticle(Particle.BLOCK, wound, 14, 0.15, 0.2, 0.15, 0.08, Material.REDSTONE_BLOCK.createBlockData());
         double per = cfg("per-hit", 0.45), range = cfg("range", 4.0);
-        splash(w, wound, dir, range, per);
+        String style = pickStyle();   // one texture set per wound: the spurt, the pool and the splatter match
+        splash(w, wound, dir, range, per, style);
         var rnd = ThreadLocalRandom.current();
         int extra = cfgI("extra", 2);
         for (int i = 0; i < extra; i++) {
             Location from = target.getLocation().add(rnd.nextDouble() * 1.2 - 0.6, 0.6 + rnd.nextDouble() * 0.8, rnd.nextDouble() * 1.2 - 0.6);
             Vector d = i == 0 ? new Vector(rnd.nextDouble() * 0.6 - 0.3, -1, rnd.nextDouble() * 0.6 - 0.3) : new Vector(rnd.nextDouble() * 2 - 1, rnd.nextDouble() * 0.6 - 0.5, rnd.nextDouble() * 2 - 1);
             if (d.lengthSquared() < 1e-4) continue;
-            splash(w, from, d.normalize(), i == 0 ? 2.5 : range, per * (i == 0 ? 0.8 : 0.6));
+            splash(w, from, d.normalize(), i == 0 ? 2.5 : range, per * (i == 0 ? 0.8 : 0.6), style);
         }
     }
 
     /** Blood flying from `from` along `dir`: the first block face within `range` receives `volume` (1.0 = one full tile).
-     *  Public for other plugins (melee, explosions). Returns whether a tile was hit. */
-    public boolean splash(World w, Location from, Vector dir, double range, double volume) {
+     *  Public for other plugins (melee, explosions). Returns whether a tile was hit. The texture set is picked by weight. */
+    public boolean splash(World w, Location from, Vector dir, double range, double volume) { return splash(w, from, dir, range, volume, pickStyle()); }
+
+    /** As above with a given texture set (a name from blood.styles, e.g. "fresh", "dried"). */
+    public boolean splash(World w, Location from, Vector dir, double range, double volume, String style) {
         if (!enabled() || volume <= 0) return false;
         RayTraceResult hit = w.rayTraceBlocks(from, dir, range, FluidCollisionMode.NEVER, true);
         if (hit == null || hit.getHitBlock() == null || hit.getHitBlockFace() == null) return false;
         BlockFace face = hit.getHitBlockFace();
         if (normal(face) == null) return false;
-        return deposit(hit.getHitBlock(), face, hit.getHitPosition().toLocation(w), volume, dir, 0);
+        return deposit(hit.getHitBlock(), face, hit.getHitPosition().toLocation(w), volume, dir, 0, style == null ? pickStyle() : style);
     }
 
     // ------------------------------------------------------------------ cells
 
     /** Add volume to the tile of this face (creating it on the face's real surface), spilling the surplus around. */
-    boolean deposit(Block b, BlockFace face, Location hitPoint, double volume, Vector flow, int depth) {
+    boolean deposit(Block b, BlockFace face, Location hitPoint, double volume, Vector flow, int depth, String style) {
         World w = b.getWorld();
         double lx = clamp01(hitPoint.getX() - b.getX()), ly = clamp01(hitPoint.getY() - b.getY()), lz = clamp01(hitPoint.getZ() - b.getZ());
         Double c = faceCoord(b, face, lx, ly, lz);
         if (c == null) return false;
         Key key = new Key(w.getUID(), b.getX(), b.getY(), b.getZ(), face);
         Cell cell = cells.get(key);
-        if (cell == null) cell = create(w, key, coordWorld(b, face, c));
+        if (cell == null) cell = create(w, key, coordWorld(b, face, c), style);
         if (cell == null) return false;
         pour(cell, volume, flow, depth);
         return true;
@@ -186,9 +236,9 @@ public final class ModularBloodPuddleManager implements Listener {
         }
     }
 
-    private Cell create(World w, Key key, double coordWorld) {
+    private Cell create(World w, Key key, double coordWorld, String style) {
         if (cells.size() >= cfgI("max-cells", 600)) { Key oldest = order.pollFirst(); if (oldest != null) remove(oldest, true); }
-        Cell cell = new Cell(key, coordWorld, plugin.getServer().getCurrentTick());
+        Cell cell = new Cell(key, coordWorld, plugin.getServer().getCurrentTick(), style);
         BlockFace face = key.face();
         int[] n = normal(face);
         Location at = new Location(w, key.x() + 0.5, key.y() + 0.5, key.z() + 0.5);
@@ -197,7 +247,7 @@ public final class ModularBloodPuddleManager implements Listener {
         if (axis == 0) at.setX(coordWorld + lift); else if (axis == 1) at.setY(coordWorld + lift); else at.setZ(coordWorld + lift);
         float sc = (float) cfg("tile-scale", 1.0);
         Quaternionf q = frame(face);
-        String model = modelName(false, 0);
+        String model = modelName(style, false, 0);
         try {
             ItemDisplay d = w.spawn(at, ItemDisplay.class, disp -> {
                 disp.setItemStack(registry.buildDecal(model));
@@ -229,7 +279,7 @@ public final class ModularBloodPuddleManager implements Listener {
     /** Re-pick the tile's model from its volume and its neighbours. */
     private void refresh(Cell cell) {
         boolean pool = !cell.drying && cell.volume >= cfg("pool-threshold", 0.6);
-        String model = modelName(pool, mask(cell));
+        String model = modelName(cell.style, pool, mask(cell));
         if (model.equals(cell.model)) return;
         Entity e = cell.entity == null ? null : Bukkit.getEntity(cell.entity);
         if (!(e instanceof ItemDisplay d)) { cells.remove(cell.key); order.remove(cell.key); return; }   // chunk unloaded: the tile is gone
@@ -246,15 +296,17 @@ public final class ModularBloodPuddleManager implements Listener {
         }
     }
 
-    /** 4-bit adjacency: 1 = +V, 2 = +U, 4 = -V, 8 = -U. */
+    /** 4-bit adjacency: 1 = +V, 2 = +U, 4 = -V, 8 = -U - over neighbours of the same texture set only (two puddles of
+     *  different blood do not blend their textures; they overlap at their rims instead). */
     int mask(Cell cell) {
         int m = 0;
-        if (neighbourCell(cell, 0, 1) != null) m |= 1;
-        if (neighbourCell(cell, 1, 0) != null) m |= 2;
-        if (neighbourCell(cell, 0, -1) != null) m |= 4;
-        if (neighbourCell(cell, -1, 0) != null) m |= 8;
+        if (sameStyle(cell, neighbourCell(cell, 0, 1))) m |= 1;
+        if (sameStyle(cell, neighbourCell(cell, 1, 0))) m |= 2;
+        if (sameStyle(cell, neighbourCell(cell, 0, -1))) m |= 4;
+        if (sameStyle(cell, neighbourCell(cell, -1, 0))) m |= 8;
         return m;
     }
+    private static boolean sameStyle(Cell a, Cell b) { return b != null && java.util.Objects.equals(a.style, b.style); }
 
     /** The existing tile next to `cell` in its tangent space, on the same level or one block in/out along the normal
      *  (a slab beside a full block), if its surface is within blood.connect-step of this one. */
@@ -286,7 +338,7 @@ public final class ModularBloodPuddleManager implements Listener {
             if (c == null) continue;
             Key k = new Key(w.getUID(), x, y, z, face);
             if (cells.containsKey(k)) return cells.get(k);
-            return create(w, k, coordWorld(b, face, c));
+            return create(w, k, coordWorld(b, face, c), cell.style);   // the spill keeps the puddle's own texture set
         }
         return null;
     }
@@ -436,10 +488,26 @@ public final class ModularBloodPuddleManager implements Listener {
         if (sweeper != null) { sweeper.cancel(); sweeper = null; }
     }
 
-    // ------------------------------------------------------------------ the pack: 32 tile models
+    // ------------------------------------------------------------------ the pack: 32 tile models per style
 
-    /** custom_model_data string of a tile model: blood/pool_5, blood/splat_0 ... */
-    public static String modelName(boolean pool, int mask) { return MODEL_DIR + (pool ? "pool" : "splat") + "_" + (mask & 15); }
+    /** custom_model_data string of a tile model of the default style: blood/pool_5, blood/splat_0 ... (the 0.35 names). */
+    public static String modelName(boolean pool, int mask) { return modelName("default", pool, mask); }
+    /** custom_model_data string of a tile model: blood/pool_5 (default style), blood/fresh/splat_0, blood/dried/pool_15 ... */
+    public static String modelName(String style, boolean pool, int mask) {
+        String s = style == null || style.isEmpty() || style.equals("default") ? "" : style + "/";
+        return MODEL_DIR + s + (pool ? "pool" : "splat") + "_" + (mask & 15);
+    }
+    /** Where an artist's own texture of a tile lives: models/blood/&lt;style&gt;/&lt;splat|pool&gt;_&lt;mask&gt;.png; the default
+     *  style also accepts the 0.35 place models/blood/&lt;splat|pool&gt;_&lt;mask&gt;.png (returned when that file exists). */
+    public static java.io.File textureFile(java.io.File modelsDir, String style, boolean pool, int mask) {
+        String file = (pool ? "pool" : "splat") + "_" + (mask & 15) + ".png";
+        java.io.File inStyle = new java.io.File(new java.io.File(new java.io.File(modelsDir, "blood"), style), file);
+        if (style.equals("default")) {
+            java.io.File old = new java.io.File(new java.io.File(modelsDir, "blood"), file);
+            if (old.isFile() && !inStyle.isFile()) return old;
+        }
+        return inStyle;
+    }
 
     /**
      * A 16x16 tile texture for one adjacency mask. The puddle is a rounded rectangle: on a connected side it runs to the
@@ -448,10 +516,16 @@ public final class ModularBloodPuddleManager implements Listener {
      * that side meet without a step and a connected edge is cut identically on both tiles. The pool stage is a dense dark
      * pool, the splat stage a thinner stain with spatter dots around an isolated tile.
      */
-    public static byte[] tilePng(int mask, boolean pool, long seed) throws IOException {
+    public static byte[] tilePng(int mask, boolean pool, long seed) throws IOException { return tilePng(mask, pool, seed, BUILTIN.get("default")); }
+
+    /** The tile texture of one adjacency mask in one texture set (see {@link Style}). Geometry (rims, corners, the open /
+     *  connected edges) is identical in every style, so styles differ only in colour, opacity, highlights and spatter. */
+    public static byte[] tilePng(int mask, boolean pool, long seed, Style style) throws IOException {
+        if (style == null) style = BUILTIN.get("default");
         BufferedImage img = new BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB);
         boolean openTop = (mask & 1) == 0, openRight = (mask & 2) == 0, openBottom = (mask & 4) == 0, openLeft = (mask & 8) == 0;
-        double base = pool ? 2.5 : 4.0, wob = pool ? 1.0 : 1.3, R = pool ? 5.0 : 4.0;
+        // the rim may wobble at most 1.3 px: beyond that two open sides would pinch the seam of a connected one in the middle
+        double base = pool ? 2.5 : 4.0, wob = Math.min(1.3, (pool ? 1.0 : 1.3) * style.wobble()), R = pool ? 5.0 : 4.0;
         for (int py = 0; py < 16; py++) for (int px = 0; px < 16; px++) {
             double cx = px + 0.5, cy = py + 0.5;
             double eT = cy, eR = 16 - cx, eB = 16 - cy, eL = cx;                                   // distance to each tile edge
@@ -463,14 +537,21 @@ public final class ModularBloodPuddleManager implements Listener {
             double toRim = Math.min(Math.min(openTop ? eT - cT : 99, openRight ? eR - cR : 99), Math.min(openBottom ? eB - cB : 99, openLeft ? eL - cL : 99));
             double h = hash(px, py, seed);
             int argb;
+            boolean innerRing = eT >= 1 && eR >= 1 && eB >= 1 && eL >= 1;   // not on the outer pixel ring: edges stay as the seams need them
             if (inside) {
                 double shade = 0.82 + 0.18 * h, edge = toRim < 1.2 ? 0.72 + 0.28 * Math.max(0, toRim) / 1.2 : 1;
-                int r = (int) ((pool ? 118 : 150) * shade * edge), g = (int) ((pool ? 8 : 16) * shade), b = (int) ((pool ? 10 : 18) * shade);
-                int a = pool ? 242 : 205;
+                int br = pool ? style.poolR() : style.splatR(), bg = pool ? style.poolG() : style.splatG(), bb = pool ? style.poolB() : style.splatB();
+                // wet highlight (shine > 0): a few pixels catch the light, away from the rim where the blood is thickest
+                double gloss = style.shine() > 0 && h > 0.86 && toRim > 1.5 ? 1 + style.shine() : 1;
+                int r = (int) (br * shade * edge * gloss), g = (int) (bg * shade * (gloss > 1 ? 1 + style.shine() * 0.8 : 1)), b = (int) (bb * shade * (gloss > 1 ? 1 + style.shine() * 0.8 : 1));
+                int a = pool ? style.poolAlpha() : style.splatAlpha();
                 if (!pool && h > 0.88) a -= 60;                               // a thin stain shows the ground through
-                argb = (a << 24) | (clamp(r) << 16) | (clamp(g) << 8) | clamp(b);
-            } else if (!pool && mask == 0 && toRim > -2.6 && h < 0.14 && eT >= 1 && eR >= 1 && eB >= 1 && eL >= 1) {
-                argb = (170 << 24) | (140 << 16) | (14 << 8) | 16;            // spatter dots around a lone splat, never on the outer ring
+                // dried (shine < 0): flaked-off pixels inside the stain, never on the outer ring
+                if (style.shine() < 0 && innerRing && h > 0.3 && h < 0.3 - style.shine() * 0.5) a -= 90;
+                argb = (clamp(a) << 24) | (clamp(r) << 16) | (clamp(g) << 8) | clamp(b);
+            } else if (!pool && mask == 0 && toRim > -2.6 && h < style.spatter() && innerRing) {
+                int sr = (int) (style.splatR() * 0.93), sg = (int) (style.splatG() * 0.9), sb = (int) (style.splatB() * 0.9);
+                argb = (170 << 24) | (clamp(sr) << 16) | (clamp(sg) << 8) | clamp(sb);   // spatter dots around a lone splat
             } else argb = 0;
             img.setRGB(px, py, argb);
         }

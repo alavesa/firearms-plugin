@@ -18,7 +18,7 @@ public final class FirearmsPlugin extends JavaPlugin {
 
     Registry registry;
     Ballistics ballistics;
-    private HoldDetector hold;
+    private BarrierFreeTriggerController hold;
     private FireController controller;
     private Casings casings;
     private Grenades grenades;
@@ -41,6 +41,8 @@ public final class FirearmsPlugin extends JavaPlugin {
     /** Guns, mags and the pack's models: Registry#modelItem("vfx/blood_splatter") gives an item showing any pack model. */
     public Registry registry() { return registry; }
     public FireController controller() { return controller; }
+    /** The barrier-free trigger: hold state per player + the client-side envelope. */
+    public BarrierFreeTriggerController trigger() { return hold; }
     public HitAnimations hitAnimations() { return hitAnimations; }
     public PackHost packHost() { return packHost; }
 
@@ -70,11 +72,23 @@ public final class FirearmsPlugin extends JavaPlugin {
             getConfig().set("rig-034", true);
             saveConfig();
         }
+        // 0.36: the wall shrink is gone - the rig is drawn at its real size and the pack's core shader keeps it in front
+        // of every wall (depth partition). An old config still has the shrink scale (0.2 / 0.4 ...): back to 1.0 once.
+        // The sway used to keep a quarter of its amplitude on the sights; now the sights are dead still (aim-multiplier 0).
+        if (!getConfig().getBoolean("rig-036", false)) {
+            if (getConfig().getDouble("display.rig.scale", 1.0) < 0.999) getConfig().set("display.rig.scale", 1.0);
+            if (Math.abs(getConfig().getDouble("sway.aim-multiplier", 0.0) - 0.25) < 1e-6) getConfig().set("sway.aim-multiplier", 0.0);
+            if ("barrier".equalsIgnoreCase(getConfig().getString("hold.mode", "ahead"))) getConfig().set("hold.mode", "ahead");
+            getConfig().set("rig-036", true);
+            saveConfig();
+            getLogger().info("0.36: wall shrink removed (display.rig.scale 1.0), sway off on the sights, barrier-free trigger - run /firearms pack to rebuild the pack (viewmodel shader, hold block).");
+        }
         registry = new Registry(this);
         registry.load();
         flash = new Flash(this);
         ballistics = new Ballistics(this, registry);
-        hold = new HoldDetector(this, registry);
+        hold = new BarrierFreeTriggerController(this, registry);
+        getServer().getPluginManager().registerEvents(hold, this);
         casings = new Casings(this, registry);
         animator = new ComposableWeaponAnimator(this);
         rig = new DisplayRig(this, registry);
@@ -120,6 +134,7 @@ public final class FirearmsPlugin extends JavaPlugin {
             getLogger().info("Components: swing-hide " + (Registry.swingOk ? "OK" : "unsupported") + ", adventure can_break "
                 + (Registry.canBreakOk ? "OK" : "unsupported") + "; packet recoil " + (NmsRecoil.available() ? "OK" : "fallback")
                 + "; display rig " + (NmsDisplay.available() ? "OK" : "unavailable: " + NmsDisplay.problem()));
+            getLogger().info(hold.describe() + (getConfig().getBoolean("hold.hide-block", true) && hold.multiface() ? " - the pack hides every " + hold.holdBlock().getKey().getKey() + " on this server" : ""));
         }, 100L);
         // The #1 reason an update "did nothing": an older Firearms-x.y.z.jar left next to the new one. Paper
         // then loads only ONE of them (the first by name = the OLD one). Shout about it in the console and to ops.

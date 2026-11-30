@@ -93,6 +93,17 @@ public final class FirearmsCommand implements CommandExecutor, TabCompleter {
                 sender.sendMessage(Component.text("  blood: 32 connected puddle tiles are generated (blood/splat_0..15, blood/pool_0..15); your own: models/blood/<splat|pool>_<mask>.png", NamedTextColor.GRAY));
                 return true;
             }
+            case "bobbing", "sway" -> {   // /firearms bobbing on|off - the player's own View Bobbing switch (no walk/run sway when off)
+                if (!(sender instanceof Player pl)) { sender.sendMessage("Players only."); return true; }
+                if (args.length < 2) { sender.sendMessage(Component.text("/firearms bobbing on|off   - off = your client has View Bobbing off: the walk / run sway of your gun is switched off too (aiming, crouch cant, reload, inspect unchanged). Now: " + (plugin.viewmodels().of(pl).bobbing ? "on" : "off"), NamedTextColor.YELLOW)); return true; }
+                return plugin.viewmodels().onCommand(sender, command, label, new String[]{"bobbing", args[1]});
+            }
+            case "hold", "trigger" -> {   // /firearms hold - how the held trigger is read for this server / player
+                sender.sendMessage(Component.text(plugin.trigger().describe(), NamedTextColor.GOLD));
+                if (sender instanceof Player pl) sender.sendMessage(Component.text("you: trigger " + (plugin.trigger().held(pl) ? "HELD" : "released") + ", " + plugin.trigger().cellCount(pl) + " envelope cell(s) shown to you", NamedTextColor.GRAY));
+                sender.sendMessage(Component.text("docs/FIREARMS.md 'Tap or hold' explains the packets; hold: in config.yml tunes it.", NamedTextColor.DARK_GRAY));
+                return true;
+            }
             case "mode", "firemode" -> {
                 if (!(sender instanceof Player pl)) { sender.sendMessage("Players only."); return true; }
                 ItemStack held = pl.getInventory().getItemInMainHand();
@@ -321,7 +332,8 @@ public final class FirearmsCommand implements CommandExecutor, TabCompleter {
 
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
-        if (args.length == 1) return filter(Stream.of("list", "give", "pose", "models", "pack", "check", "host", "clips", "reload", "version"), args[0]);
+        if (args.length == 1) return filter(Stream.of("list", "give", "pose", "models", "pack", "check", "host", "clips", "reload", "version", "bobbing", "hold", "rig", "mode"), args[0]);
+        if (args.length == 2 && args[0].equalsIgnoreCase("bobbing")) return filter(Stream.of("on", "off"), args[1]);
         if (args[0].equalsIgnoreCase("pose")) {
             if (args.length == 2) return filter(plugin.registry.gunIds().stream(), args[1]);
             if (args.length == 3) return filter(Stream.of("first", "third", "gui", "ground", "fixed", "head", "offset", "rotate", "scale", "reset"), args[2]);

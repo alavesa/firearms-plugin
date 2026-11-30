@@ -71,10 +71,40 @@ rig keeps its screen size. Set A in game, live: `/firearms pose <gun> aim offset
 guns.yml `aim-pose` and applied to every rig at once, no rebuild. Animations work the same way: every clip is a pose
 per tick sent to the rig and blended by the client, no frame models in the pack (ANIMATIONS.md *Display mode*).
 
-Right-click during an inspect stops the inspect and brings the sight up. A reload started while aiming keeps
-the aim (the clip plays, the gun snaps back onto the sight); a reload started from the hip cannot be aimed through
-until it is done. The whole rig is drawn shrunk toward the eye (`display.rig.scale`, 0.4): same picture, but the
-model stays within the player's own space instead of reaching into the wall in front (0.31).
+Right-click during an inspect no longer stops the inspect (0.35, `aim.cancels-inspect`): the inspect keeps playing while
+the gun glides onto the sights. A reload started while aiming keeps the aim (the clip plays, the gun snaps back onto the
+sight); a reload started from the hip cannot be aimed through until it is done. On the sights the gun is dead still
+(0.36, `sway.aim-multiplier` 0): no breathing, no walk or run sway; reload and inspect still play.
+
+## No gun in walls, no vanilla bobbing: the viewmodel shader (0.36)
+
+The rig is drawn at its real size (`display.rig.scale` 1.0); the 0.31-0.35 wall shrink is gone. Instead the pack carries
+one core shader, `assets/minecraft/shaders/core/item.vsh` (`pack.viewmodel-shader`), the vanilla 26.3 file with an
+addition for the rig's vertices - recognised by the tint alpha 254 that every rig part model carries as its `dye` tint
+default; a gun in anyone else's hands is marked 253 and never touched, the skin hands (whose per-pixel tints the client
+forces opaque) are caught by being nearer than 2 blocks:
+
+- **depth partition** - clip-space x, y and w stay exactly vanilla (same picture, same size, same perspective) and only z
+  is squeezed into the front 5 % of the depth buffer, so no wall, door or block is ever drawn over the gun while the
+  gun's own parts keep their depth order (receiver over magazine over hands). Both depth conventions the client uses
+  (0..1 with clip control, -1..1 without) are detected from the projection matrix.
+- **no view bobbing on the gun** - the 26.3 client multiplies its view bobbing into the *projection* matrix
+  (`GameRenderer.renderLevel`); the shader rebuilds the plain perspective from it (the bob is a translation, a roll and
+  a pitch with a known structure) and projects the rig with that, so the gun stays pinned to the screen while the world
+  bobs - exactly, every frame, on the client. A player whose client has View Bobbing *off* has no bob folded in and
+  nothing happens; a damage tilt or nausea does not have the bob's shape and is left alone (the gun then follows the
+  camera like the world). `sway.stabilizer.mode: server` is the 0.35 server-side estimate for a pack without the shader.
+
+The bullet ray always starts at the eye, and the visible muzzle (tracer start, flash light) is pulled back to just in
+front of the first block between the eye and the barrel (`Ballistics.muzzleGuard`): a barrel in a wall never shoots
+through it. The shader is the vanilla file plus the addition and was compiled with glslang as the 26.3 client compiles
+it (SPIR-V) under every define set the client uses - one failing core shader makes a client drop every server pack,
+which is why 0.28 removed the 0.27 shader. `pack.viewmodel-shader: false` leaves it out (then the gun can show through
+walls again; `display.rig.scale` below 1 shrinks the whole rig uniformly about the eye if you want the old look).
+
+Walk and run sway are the plugin's own (config `sway:`, 0.35). A player whose client has View Bobbing off can switch
+them off for themselves with `/viewmodel bobbing off` (or `/firearms bobbing off`) - a server cannot read that client
+option; aiming, the crouch cant, reload and inspect are unchanged.
 
 ## Flashbang (0.27; post effects since 0.35)
 
@@ -102,26 +132,49 @@ Test on one player from the console: `/firearms flash <player> [intensity 0-1] [
 `/firearms give experimental`; model it as `models/experimental.bbmodel` (a placeholder until then). Nothing on it is
 promised to the other guns before it has been seen working.
 
-## Tap or hold - what the server can actually see
+## Tap or hold - what the server can actually see (the barrier-free trigger, 0.36)
 
-The Minecraft client tells the server about the left button like this: one `ServerboundSwingPacket` (and a
-`PlayerInteract`) when the button goes DOWN on air or on an entity, and *nothing at all* while it stays down. Only
-when the crosshair is on a block does the client keep sending - a swing every tick plus `START_DESTROY_BLOCK` /
-`ABORT_DESTROY_BLOCK` / `STOP_DESTROY_BLOCK` - because it is mining. There is no "button released" packet for air.
-So a server sees, per press, one timestamped packet; from timestamps alone it can tell *rhythm* - how fast you tap,
-double taps, bursts - but it cannot tell a long hold from a single tap: both are one packet.
+The Minecraft client tells the server about the left button like this: one swing (and a `PlayerInteract`) when the
+button goes DOWN on air or on an entity, and *nothing at all* while it stays down. Only when the crosshair is on a
+block does the client keep sending - a swing every tick plus `START_DESTROY_BLOCK` when the button goes down and
+`ABORT_DESTROY_BLOCK` the instant it comes up (or the crosshair leaves the block) - because it is mining. Verified in
+the 26.3 client (`Minecraft.continueAttack`, `MultiPlayerGameMode`): there is no "button released" packet for air,
+and every attack click is ignored while an item is in use, which is why a right-click *consumable* cannot be the aim
+(the gun could not fire while aiming).
 
-Two ways to turn that into semi/auto without a client mod:
+Since 0.36 the plugin reads that mining stream as a proper **trigger state machine** (`BarrierFreeTriggerController`):
+`START_DESTROY` / a left click = press (shot 1 on that tick), each swing = sustain, `ABORT_DESTROY` = release, a hotbar
+change / drop / inventory / death = a hard release. A one-tick gap between two cells is bridged (`hold.abort-grace-ticks`
+2), a lost swing or two by `hold.momentum-ticks` (3); a real release costs at most one more shot. An AUTO gun fires at
+its rate for as long as the trigger reads held, a SEMI gun once per press.
 
-- `fire-detect: barrier` (default): a client-side-only barrier is kept ahead on the crosshair, so a held button is a
-  mining stream the server sees every tick; release = the stream stops. Real hold detection, at the price of the
-  block outline wireframe ahead of you.
-- `fire-detect: rhythm` (experimental gun): no barrier. One tap = one shot. A second tap within
-  `hold.rhythm-window-ticks` (6 = 300 ms) of the first is read as "held" and the gun keeps firing at its fire rate for
-  as long as taps keep arriving inside the window; a gap longer than the window = released. It is tap cadence, not a
-  hold: a player who holds the button gets exactly one shot.
+To keep a block under the crosshair the player is shown - client side only, by block-change packets, never in the
+world - a **zero-collision envelope**: a multiface block (`hold.block: sculk_vein`) with every face set is a hollow cube
+the client's raycast hits while players, mobs and bullets pass straight through. The solid barrier of 0.33-0.35 (which
+pushed players and forced the crawl pose when it got too close) is gone; `hold.block: barrier` brings it back. The pack
+removes the block's model and silences its hit sound (`hold.hide-block`), so **every sculk vein on the server is
+invisible** to players with the pack - sculk veins are deep-dark decoration; choose `glow_lichen` only on a map
+without glow lichen lights. Block break speed is multiplied by 0 while any gun is held (`hold.break-speed-zero`): no
+cracks, no hit particles, nothing ever breaks, and the stream never ends on its own (replaces the hidden Mining Fatigue).
 
-Try rhythm on the experimental gun; if it feels right it can be set on any gun with `fire-detect: rhythm`.
+Two placements, `hold.mode`:
+
+- `ahead` (default): a 3x3x3 cluster `hold.distance` (7) blocks out on the crosshair plus clusters along the arc a
+  turning crosshair will sweep, re-sent every `hold.refresh-ticks`; a nearer real block is mined instead, an entity
+  under the crosshair gets a cell just in front of it. The only visible trace is the thin outline of one block face 7
+  blocks out. A target nearer than ~1.8 blocks cannot be held on (the cell would sit at your nose).
+- `shell`: the 26 blocks around your head (`hold.shell-radius` 1) with their outward faces set - an envelope 1-2 blocks
+  out that no flick can miss. Its outline would be drawn across the screen, so the pack then also carries a lines shader
+  that clips block outlines nearer than 2.6 blocks (`hold.shell-hide-outline`). A target inside the shell cannot be held
+  on. Try it on a test server first.
+- `off`: tap-fire only.
+
+`fire-detect: rhythm` per gun stays as the no-envelope alternative: a second tap within `hold.rhythm-window-ticks` (6 =
+300 ms) is read as "held" and the gun keeps firing while taps keep coming; a long hold is one shot. `/firearms hold`
+shows the mode and whether your trigger reads held right now.
+
+Right-click (aim) is detected as before: the charged crossbow never starts a use, the client re-sends the use packet
+every 4 ticks while the button is down, and `aim.hold-timeout-ticks` without one is the release.
 
 ## Commands
 
@@ -138,6 +191,8 @@ Try rhythm on the experimental gun; if it feels right it can be set on any gun w
 | `/firearms host` | pack delivery status |
 | `/firearms rig` | why `/viewmodel` does or does not move the held gun: six checks, see docs/VIEWMODEL.md |
 | `/firearms pose <gun> aim offset|rotate|scale|reset ...` | the rig's shared aim state A, applied live |
+| `/firearms bobbing on|off`, `/viewmodel bobbing on|off` | your own switch: off = your client has View Bobbing off, no walk / run sway on your gun |
+| `/firearms hold` | how the held trigger is read on this server and whether yours reads held right now |
 | `/firearms aimpose <gun> <right> <up> <forward>` | the same, shaped like `/viewmodel`: everyone's aim placement of that gun, sixteenths of a block, live |
 | `/firearms aim <player> on|off`, `/firearms fire <player>` | testing from the console: hold the sight, fire one shot |
 | `/viewmodel <player> ...` | admins: set another player's offset |
@@ -233,8 +288,14 @@ the thing to send along with the model file.
 
 | Symptom | Cause and fix |
 | --- | --- |
-| why the invisible barrier for holding the trigger | the Minecraft client reports a held left button only while it is mining a block under the crosshair (clicking air or an entity sends one swing per press, holding sends nothing more - checked in the client: attacks happen on key presses, only block mining repeats). A client-side, unbreakable barrier kept ahead on the crosshair ray is therefore the only vanilla way to know the button is still down. Everything about it is tunable under `hold:` in config.yml; set `hold.distance: 0` for tap-fire only |
-| full auto stops mid-magazine while the button is still held (before 0.33) | the client swings only while its crosshair is on a block; a barrier cell the server overwrote with the real block (spawn protection, a protection plugin cancelling the left click) was only sent again every 2 s, and the cells lagged a ping behind fast turns and approaching targets. 0.33 re-sends every `hold.refresh-ticks`, leads by the player's ping, covers the whole arc of a flick and sets the box further in front of moving targets. A target closer than ~1.8 blocks still cannot be held on (the box would touch you) |
+| why a client-side block for holding the trigger | the Minecraft client reports a held left button only while it is mining a block under the crosshair (clicking air or an entity sends one swing per press, holding sends nothing more - checked in the 26.3 client). A client-side block on the crosshair ray is therefore the only vanilla way to know the button is still down. Since 0.36 it is a zero-collision multiface block (sculk vein, invisible through the pack) read by a press / sustain / release state machine, not a solid barrier; `hold:` in config.yml, `/firearms hold` |
+| the gun pushed me / I crawled when I walked into something invisible (0.33-0.35) | the solid client-side barrier; 0.36 uses a block with no collision box at all (`hold.block`) |
+| sculk veins have vanished from the map | `hold.hide-block: true` removes the model of the trigger block (`hold.block`, sculk_vein) from the pack so the envelope is invisible - every block of that kind is. Pick another multiface block (glow_lichen, resin_clump) or set `hold.hide-block: false` and live with a visible block 7 blocks out |
+| full auto stops mid-magazine while the button is still held | a cell the server overwrote with the real block (spawn protection, a protection plugin cancelling the left click) is re-sent every `hold.refresh-ticks`; the trigger bridges one-tick gaps between cells (`hold.abort-grace-ticks`) and lost swings (`hold.momentum-ticks`). A target closer than ~1.8 blocks still cannot be held on in `ahead` mode; `shell` mode never misses a flick but cannot hold on a target inside the shell |
+| full auto keeps firing a moment after I let go | `hold.momentum-ticks` / `hold.abort-grace-ticks`: at most one extra shot after the client's ABORT; lower them to 1 / 1 for a snappier release at the cost of gaps when the crosshair hops between cells |
+| the gun shows through walls / the pack rejects | the rig is at its real size since 0.36 and only the item core shader keeps it in front of walls: `pack.viewmodel-shader` must be true and the client must have applied the pack (`/firearms rig` line 5; the client log says "Caught error loading resourcepacks" if a core shader failed - then every server pack is dropped). The shader shipped was glslang-validated for 26.3; another pack overriding `core/item.vsh` on the same server wins over ours if it is above it |
+| the gun still bobs with the world while walking | the shader removes the client's view bobbing from the rig (`sway.stabilizer.mode: shader`, needs the pack). A damage tilt is left alone on purpose. If the pack is not applied, `mode: server` gives the 0.35 server-side estimate |
+| my client has View Bobbing off and the gun still sways | `/viewmodel bobbing off` (the server cannot read the client option); the plugin's walk / run sway is then zero for you |
 | parts of the gun come apart for a moment when aiming in / out (before 0.33) | the client blended each part on its own; since 0.33 the server steps hip-to-aim one tick at a time with one shared transform, and every rig update is one bundle packet |
 | a model or sound that is not part of any gun | put it in a SUBFOLDER of `models/` (vfx/, attachments/...): a `.bbmodel` or Blockbench "Java item" `.json` (textures as `.png` next to it) is packed as custom_model_data `vfx/<name>` (`plugin.registry().modelItem("vfx/<name>")` in code); any `.ogg` is the sound `firearms:<folders.dotted>.<name>`, e.g. `models/sounds/reload/mag_in.ogg` = `firearms:reload.mag_in`. `/firearms pack` reports both lists |
 | an auto rifle fires one shot per click | guns.yml `fire-mode: "semi,auto"`: since right-click became aiming (0.19) such guns were read as semi; since 0.26 they are AUTO, and `/firearms mode` toggles the held gun between auto and semi |
@@ -250,7 +311,9 @@ the thing to send along with the model file.
 | recoil feels like a jolt | `recoil.kick-ticks` (8 = smooth; 3 = the old kick), `recoil.recovery` and `recovery-ticks` - the kick is an eased camera movement, rotation packets only |
 | the gun is not affected by night vision / a post effect | the vanilla held item is drawn after the post effects since 26.3; a gun on the display rig (default since 0.27) is a world entity and gets them |
 | blood splatters / craters glow in the dark | until 0.27 decals had a fixed brightness; now they take the light of the block they lie on. Not a texture setting: `ambientocclusion` only affects block models |
-| aiming stops while shooting | fixed in 0.27: while the trigger is held the client is mining the hold barrier and sends no right-clicks, so the sight timed out; a live trigger stream now keeps the aim (it is released a few ticks after you stop firing) |
+| aiming stops while shooting | fixed in 0.27: while the trigger is held the client is mining the envelope and sends no right-clicks, so the sight timed out; a live trigger stream now keeps the aim (it is released a few ticks after you stop firing) |
+| the gun sways on the sights | not since 0.36 (`sway.aim-multiplier` 0): breathing and walk / run sway are gone while aiming; reload and inspect still play |
+| blood looks the same everywhere | 0.36 has three texture sets picked per wound by weight (`blood.styles`: default, fresh, dried) and writes every generated tile to `models/blood/<style>/` to edit (`blood.export-templates`); `models/blood/README.txt` |
 | "update did nothing" | an older Firearms jar is still in `plugins/`; delete it and restart |
 | every model purple | one bad item file rejects the whole items definition; run `/firearms check` and fix the warnings |
 | a frame is purple while firing | the pack players hold is older than the server's animation index; run `/firearms pack` and let it re-send |

@@ -174,7 +174,7 @@ public final class Registry {
                 s.getStringList("hide-groups"),
                 s.getStringList("skip-animations"),
                 s.getDouble("knockback", plugin.getConfig().getDouble("knockback.default", 0.08)),
-                s.getString("fire-detect", "barrier").trim().toLowerCase(),
+                s.getString("fire-detect", "hold").trim().toLowerCase(),
                 Math.max(0, s.getDouble("shake", 0)),
                 s.getConfigurationSection("aim-pose"),
                 swaySection(s)));

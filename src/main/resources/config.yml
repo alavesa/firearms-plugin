@@ -5,34 +5,51 @@
 #            HOLD RIGHT-click = aim down the sight (zoom + the gun's aim pose), with a gun in hand
 #            F          = reload (magazine swap, or one round at a time for pump-action guns)
 #            RIGHT-click with a MAGAZINE in hand = fill it from loose rounds in your inventory
-#            Sneak      = aim (tighter accuracy, half recoil)
+#            Sneak      = aim (tighter accuracy, half recoil) + the tactical side-cant of the gun
+#            /viewmodel bobbing off   = your client has View Bobbing off: no walk / run sway on your gun
 
 # Guns are built on a CROSSBOW kept permanently "charged": in third person that gives the two-handed aiming pose
 # (the bolt is never loosed - the plugin cancels it). Magazines, rounds, casings, craters, grenades use item-base.
 gun-item: CROSSBOW
 item-base: BRICK
 
-# ---- Hold-to-fire detection (AUTO guns) ----
-# Per gun, guns.yml fire-detect: barrier (default, below) or rhythm (no barrier: a second tap within rhythm-window-ticks
-# of the first counts as "held" and the gun keeps firing at its rate while taps keep coming; tap once = one shot).
-# The client sends ONE packet per left click on air or an entity and nothing while the button stays down, so rhythm
-# cannot see a real hold - it is the tap cadence. Test it on the experimental gun before giving it to real guns.
-# Minecraft's client only repeats the arm swing while it is MINING a block under the crosshair, so while an
-# AUTO gun is held an invisible, unbreakable BARRIER is shown to you only, this many blocks out on your
-# crosshair (you see its thin wireframe outline; the server never has it, bullets pass, nobody else sees it).
-# Holding LEFT "mines" it = continuous fire; release = stop. A nearer real block is mined instead (hidden
-# Mining Fatigue keeps it from cracking); an enemy under the crosshair gets the box just in front of them.
+# ---- Hold-to-fire detection (AUTO guns): the barrier-free trigger (0.36) ----
+# The Minecraft client reports a held left button only while it is MINING a block under the crosshair (one swing per
+# tick, START_DESTROY_BLOCK when the button goes down, ABORT_DESTROY_BLOCK when it comes up or the crosshair leaves the
+# block); on air or an entity it sends one packet per press and nothing while the button stays down. So the plugin shows
+# the player - client side only, never in the world - a block with a full outline but NO collision box (a multiface
+# block with every face set: a hollow cube the raycast hits, that players and bullets walk and fly through), and reads
+# the press / sustain / release of that mining stream as the trigger. The old solid BARRIER (0.33-0.35) pushed players
+# and forced the crawl pose when it came too close; it is still available (block: barrier).
+# mode: ahead = a 3x3x3 cluster `distance` blocks out on the crosshair plus the arc a turning crosshair sweeps (the
+#               proven 0.33 placement; the only visible trace is a thin block outline 7 blocks out)
+#       shell = the blocks around your head with their outward faces set: an envelope 1-2 blocks out that a crosshair
+#               cannot miss however fast it flicks; a target nearer than the shell cannot be held on; its outline would
+#               cover the screen, so the pack then also hides block outlines nearer than 2.6 blocks (shell-hide-outline)
+#       off   = tap-fire only
+# block: the block shown client side. sculk_vein / glow_lichen / resin_clump have no collision; with hide-block the pack
+#        removes that block's model and hit sound, so EVERY such block on the server becomes invisible to players with
+#        the pack (sculk veins are deep-dark decoration - pick glow_lichen only if your map has no glow lichen lights).
+# Per gun, guns.yml fire-detect: hold (default) or rhythm (no envelope: a second tap within rhythm-window-ticks counts as
+# "held" and the gun keeps firing while taps keep coming; a long hold is ONE shot - it is tap cadence, not a hold).
 hold:
-  distance: 7.0          # 0 = off (tap-fire only)
-  reach-bonus: 6.0       # extra block reach while an AUTO gun is held so the barrier is reachable
-  lead: 3.0              # fast camera turns: also show the cluster where the crosshair is heading
-  linger-ticks: 3        # keep cells this long after the crosshair leaves them (+1 per 50 ms of the player's ping;
-                         #   lead too: the client's crosshair is a ping ahead of what the server sees)
+  mode: ahead
+  block: sculk_vein
+  hide-block: true
+  distance: 7.0          # ahead: how far out the cluster sits
+  reach-bonus: 6.0       # ahead: extra block reach while an AUTO gun is held so the cluster is in reach
+  lead: 3.0              # ahead: fast camera turns - also show clusters along the arc the crosshair is heading
+  linger-ticks: 3        # ahead: keep cells this long after the crosshair leaves them (+1 per 50 ms of the player's ping)
   refresh-ticks: 2       # re-send the cells this often - repairs a cell the server overwrote with the real block (spawn
-                         #   protection, a protection plugin cancelling the click), which used to stop full auto for 2 s
-  entity-lead: 0.3       # the box in front of a target moves this much further in front per tick of ping (approaching targets)
-  min-distance: 3.0      # a BLOCK never makes the barrier appear nearer than this (grass fields); entities may (1.2)
-  mining-fatigue: true   # hidden Mining Fatigue III while any gun is held (no cracks, no breaking)
+                         #   protection, a protection plugin cancelling the click)
+  entity-lead: 0.3       # ahead: the cell in front of a target moves this much further in front per tick of ping
+  min-distance: 3.0      # ahead: a BLOCK never makes a cell appear nearer than this (grass fields); entities may (1.2)
+  shell-radius: 1        # shell: 1 = the envelope 1-2 blocks out (26 blocks), 2 = 2-3 blocks out (98 blocks)
+  shell-hide-outline: true   # shell: the pack hides block outlines nearer than 2.6 blocks (core/rendertype_lines.vsh)
+  momentum-ticks: 3      # the trigger stays held this long after the swings stop with no ABORT (a lag gap)
+  abort-grace-ticks: 2   # ... and this long after an ABORT (the crosshair hopping between cells; a real release costs at most one shot)
+  break-speed-zero: true # block break speed x 0 while any gun is held: no cracks, no particles, nothing breaks, the stream never ends
+  mining-fatigue: false  # the 0.33 way of the same (hidden Mining Fatigue III); break-speed-zero is cleaner
   no-dip: true           # huge attack_speed while a gun is held, so the gun never dips below the screen after a click
   rhythm-window-ticks: 6 # fire-detect: rhythm - taps this close together (ticks) are read as a held trigger
 
@@ -86,6 +103,13 @@ damage:
 # models/blood/<splat|pool>_<mask>.png to replace any of them. Breaking or covering a block removes its tiles.
 blood:
   enabled: true
+  # Texture sets ("styles"), 32 tiles each, picked per wound by weight: default (the 0.35 look), fresh (bright, wet,
+  # glossy, spattery) and dried (brown-red, matte, flaking) are generated; your own go to models/blood/<style>/*.png.
+  # /firearms pack writes every generated tile to models/blood/<style>/ once (export-templates) so you can edit them in
+  # place; models/blood/README.txt explains the files. Tiles of different styles do not blend; they overlap at the rims.
+  styles: [default, fresh, dried]
+  style-weights: { default: 1.0, fresh: 1.0, dried: 0.6 }
+  export-templates: true
   range: 4.0             # how far behind the victim a wall can be for the spurt along the bullet
   seconds: 90            # how long a tile stays; it dries to the thin stain at dry-at of that, then goes
   dry-at: 0.7
@@ -347,21 +371,12 @@ display:
     # everyone; the default puts an M4's iron sights on the crosshair with the whole gun visible below the eye line. Nearer
     # (e.g. -0.5) = the view through the rear aperture with the stock clipped by the camera. Per gun on top: guns.yml aim-pose.
     aim-hand: [0.06, -0.235, -1.1]
-    # The rig shrunk toward the eye (hip and aim, /viewmodel offsets included): the picture on screen stays the same, but
-    # the model stays within the player's own space instead of reaching into walls. 1 = the real size. A small rig sways
-    # more with the camera (view bobbing while walking, looking up/down), so since 0.32 it only shrinks when a block is in
-    # front: two short rays per tick pick a scale between `scale` (against a wall) and `scale-open` (nothing in reach).
-    scale: 0.2                   # rig size against a wall (0.34: the rig turns about the eye, so any size gives the same picture;
-                                 # 0.2 keeps a gun pressed to a block in front of it; below ~0.15 the stock is cut by the camera's
-                                 # near plane)
-    scale-open: 1.0
-    wall-check: true             # false = always `scale` (the 0.31 behaviour)
-    reach-hip: 1.3               # how far ahead the full-size gun reaches at the hip / aiming (blocks); raise if barrels
-    reach-aim: 1.9               #   still poke into walls, lower if the rig shrinks with the wall still well away
-    scale-ticks: 3               # ticks the rig takes to grow back after the wall (shrinking is instant and invisible)
-    scale-hold-ticks: 10         # the wall must be out of reach this long before the rig grows back
-    scale-margin: 0.6            # blocks tested beyond the gun's reach: the rig is small before the barrel can reach a wall
-    scale-lead-ticks: 4          # the wall test runs from where a moving player will be this many ticks (plus their ping) ahead
+    # 0.36: the rig is drawn at its REAL size (1.0). No wall shrink any more: the pack's item shader (pack.viewmodel-shader)
+    # draws the rig in the front 5 % of the depth buffer, so no wall, door or block is ever drawn over it - the gun keeps its
+    # exact picture, bone-to-bone depth order included - and removes the client's view bobbing from it. The 0.31-0.35 keys
+    # scale-open, wall-check, reach-hip, reach-aim, scale-ticks, scale-hold-ticks, scale-margin, scale-lead-ticks are gone.
+    # scale < 1 still shrinks the whole rig uniformly about the eye (same picture) if you ever want it; not distance based.
+    scale: 1.0
     pitch-blend-ticks: 0         # the rig rides 0.18 above the eyes, so looking up/down needs a server correction; 0 = shown
                                  #   at once (least lag, may step at 20 Hz), 1 = blended over a tick (0.31: smoother, laggier)
     aim-straight: true           # aiming drops the model's hip cant so the barrel runs parallel to the view
@@ -378,7 +393,10 @@ display:
 sway:
   enabled: true
   aim-transition-ticks: 4      # hip <-> sights, cubic ease-in-out (or aim-transition-time-ms: 200); per gun in guns.yml too
-  aim-multiplier: 0.25         # how much of the sway remains on the sights
+  aim-multiplier: 0.0          # how much of the sway remains on the sights: 0 (0.36) = dead still while aiming (breathing, walk
+                               # and run sway all gone; the crouch cant and the sprint carry fade out anyway; reload and inspect
+                               # clips still play on the sights). Per player, /viewmodel bobbing off also removes the walk / run
+                               # sway at the hip - for a client whose View Bobbing is off (a server cannot read that option).
   blend-ticks: 3               # time constant of the walk/run weights (how fast sway builds up and dies down)
   interpolation-ticks: 1       # client blend per sway update (1 = follows every tick; 2 = softer, half a tick behind)
   min-step: 0.0004             # a sway step smaller than this (blocks) is not sent (idle breathing is sent every 2nd tick)
@@ -412,9 +430,10 @@ sway:
     ticks: 4                   # default = the aim transition
     offset: [-0.07, 0.02, 0.0]
     sway-multiplier: 0.6
-  stabilizer:                  # counter view-bobbing: the client's own bob (walk distance + bob amount, the formulas of the
-    enabled: true              # 26.3 client) mirrored from the movement the server sees, predicted a ping ahead and inverted,
-    strength: 1.0              # so the gun stays still on the screen while the world bobs (0 = off, 1 = full)
+  stabilizer:                  # counter view-bobbing. mode shader (default, 0.36): the pack's item shader rebuilds the plain
+    mode: shader               # projection from the one the client folds its bobbing into, so the rig does not bob at all - on
+    enabled: true              # the client, every frame, exactly (needs pack.viewmodel-shader). mode server: the 0.35 estimate
+    strength: 1.0              # (the client's bob formulas mirrored from the movement the server sees, a ping behind). off.
     lead-ticks: -1             # -1 = 1 + the player's ping in ticks
     smoothing: 0.3             # 0..0.9: how much the movement sample is low-passed before it drives the estimate
     walk-distance-factor: 0.6
@@ -466,6 +485,7 @@ flashbang:
 
 # ---- Resource pack generator ----
 pack:
+  viewmodel-shader: true   # 0.36: core/item.vsh override - the rig never behind a wall, no view bobbing on it (glslang-validated)
   include-hidden-cubes: false   # cubes hidden in Blockbench (eye icon) are left out and reported; true keeps them
   # CLIENT MEMORY. The client bakes the geometry of a part again for every pose it appears in, so a pack costs every
   # player roughly cubes x faces x frames x 200 bytes of RAM - three TaCZ guns were 6 million quads, over 1 GB, which

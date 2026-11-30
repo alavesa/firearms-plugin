@@ -355,8 +355,25 @@ public final class Ballistics {
         right.normalize();
         Vector up = right.clone().crossProduct(fwd).normalize();
         Location out = eye.clone().add(right.multiply(m[0])).add(up.multiply(m[1])).add(fwd.multiply(m[2]));
-        // never start inside a block (muzzle against a wall): pull back to the eye
-        return out.getBlock().getType().isAir() ? out : eye.clone().add(fwd.clone().multiply(0.1));
+        return muzzleGuard(eye, out);
+    }
+
+    /**
+     * The muzzle origin guard. The bullet RAY always starts at the eye (the camera), so a shot fired with the barrel in a
+     * wall hits that wall from the inside of the room, never the far side. The visible muzzle (tracer start, flash light)
+     * is checked the same way: since 0.36 the rig is drawn at its real size and only the shader keeps it in front of walls,
+     * so the muzzle point itself may lie inside a block - then it is pulled back along the eye-to-muzzle line to just in
+     * front of the first block face on that line (or the eye when the eye is right at the wall).
+     */
+    static Location muzzleGuard(Location eye, Location muzzle) {
+        World w = eye.getWorld();
+        Vector toMuzzle = muzzle.toVector().subtract(eye.toVector());
+        double len = toMuzzle.length();
+        if (w == null || len < 1e-6) return muzzle;
+        RayTraceResult hit = w.rayTraceBlocks(eye, toMuzzle.clone().normalize(), len, FluidCollisionMode.NEVER, true);
+        if (hit == null || hit.getHitBlock() == null) return muzzle.getBlock().getType().isAir() || !muzzle.getBlock().getType().isSolid() ? muzzle : eye.clone().add(toMuzzle.clone().normalize().multiply(0.1));
+        double d = Math.max(0.1, hit.getHitPosition().distance(eye.toVector()) - 0.05);
+        return eye.clone().add(toMuzzle.clone().normalize().multiply(d));
     }
 
     private final Map<Location, Integer> flashCells = new HashMap<>();

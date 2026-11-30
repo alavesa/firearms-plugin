@@ -46,8 +46,6 @@ final class DisplayRig {
         boolean aiming, spawned;
         double aimT;                                       // 0 = the hip pose H shown, 1 = the aim pose A; stepped by the server between them
         double lastPitch = 1e9; boolean lastSneak;
-        double scale = -1;                                 // the rig scale last sent (display.rig.scale .. scale-open, by the wall check)
-        int lastNearWall = -1000; double scaleShown = -1;
         NmsDisplay.Part spacer;                            // between the player and the parts: puts the rig origin at the eye
         float spacerHeight;                                // eye height - passenger point, sent last
         boolean swayShown;                                 // the animator's layers were away from rest at the last send
@@ -206,7 +204,8 @@ final class DisplayRig {
             ComposableWeaponAnimator.State st = animator().state(p);
             FireController fc = plugin.controller();
             animator().tick(p, a.gun, st, new ComposableWeaponAnimator.Inputs(a.aiming, p.isSneaking(), p.isSprinting(),
-                fc != null && fc.firedRecently(p, 10), a.clip != null && a.clip.startsWith("fire"), p.getPing()));
+                fc != null && fc.firedRecently(p, 10), a.clip != null && a.clip.startsWith("fire"), p.getPing(),
+                plugin.viewmodels() == null || plugin.viewmodels().of(p).bobbing));
             double newT = animator().aimT(st);
             boolean stepping = Math.abs(newT - a.aimT) > 1e-9;
             a.aimT = newT;
@@ -229,26 +228,9 @@ final class DisplayRig {
             }
             boolean switchAim = stepping;   // a step moves every part
             if (stepping) duration = 1;
-            // Rig scale: only as small as the wall in front needs. Any scale gives the same picture from a still camera, so
-            // the change is invisible - but the smaller the rig, the more the camera's own motion (view bobbing, the pitch
-            // correction arriving a tick late) moves it on screen: at 0.4 everywhere (0.31) walking and looking up/down
-            // swung the gun 2.5x as much as at full size. Shrinks within a tick, grows back over scale-ticks.
-            double want = wantedScale(p, a.aimT > 0.5);
-            if (a.scale < 0 || Math.abs(want - a.scale) >= 0.05 || (want != a.scale && (want == scaleMin() || want == scaleOpen()))) {
-                boolean shrink = a.scale >= 0 && want < a.scale;
-                a.scale = want;
-                // Shrinking happens in the same frame the packet arrives (no blend): with the rig turning about the eye, a
-                // uniform scale about the eye leaves the picture exactly as it was, so there is nothing to see. Growing back
-                // waits until the wall has been out of reach for a while and then blends, so a player brushing past a
-                // corner does not make the rig pump.
-                if (shrink) { duration = 0; switchAim = true; }
-                else if (now - a.lastNearWall >= plugin.getConfig().getInt("display.rig.scale-hold-ticks", 10)) {
-                    if (!switchAim) duration = Math.max(duration, Math.max(1, plugin.getConfig().getInt("display.rig.scale-ticks", 3)));
-                    switchAim = true;
-                } else a.scale = a.scaleShown;   // keep the small rig a little longer
-            }
-            if (want < scaleOpen()) a.lastNearWall = now;
-            a.scaleShown = a.scale;
+            // 0.36: no wall shrink any more. The rig is drawn at its real size (display.rig.scale, 1.0); the pack's core
+            // shader (CoreShaders.ITEM_VSH) squeezes the rig's depth into the front slice of the depth buffer, so a wall can
+            // never be drawn over it, and the muzzle guard in Ballistics keeps shots honest when the barrel is in a block.
             if (a.spacer != null) {
                 float h = spacerHeight(p);
                 if (Math.abs(h - a.spacerHeight) > 1e-3) {
@@ -298,7 +280,7 @@ final class DisplayRig {
             float[] m = a.current[i];
             double[][] tf;
             if (m == null) tf = hiddenTransform();
-            else tf = transformFor(a.poses, i, m, hand, offC, a.scale < 0 ? scaleMin() : a.scale);
+            else tf = transformFor(a.poses, i, m, hand, offC, rigScale());
             if (!all && same(tf, a.lastSent[i], tol)) continue;
             a.lastSent[i] = tf;
             if (all && i < 6 && plugin.getConfig().getBoolean("display.rig.debug", false))
@@ -390,43 +372,12 @@ final class DisplayRig {
         double[][] sc = scale(mp.fpScale[0], mp.fpScale[1], mp.fpScale[2]);
         return mul(mul(mul(mul(tm, tr), r), sc), translate(-0.5, -0.5, -0.5));
     }
-    private double scaleMin() { return Math.max(0.05, Math.min(1.0, plugin.getConfig().getDouble("display.rig.scale", 0.2))); }
-    private double scaleOpen() { return Math.max(scaleMin(), Math.min(1.0, plugin.getConfig().getDouble("display.rig.scale-open", 1.0))); }
+    /** The rig's fixed uniform scale about the eye (display.rig.scale, 1.0 = the real size). Not distance based since 0.36:
+     *  a wall can no longer be drawn over the gun (depth partition in the pack's item shader), so nothing needs shrinking. */
+    private double rigScale() { return Math.max(0.05, Math.min(1.0, plugin.getConfig().getDouble("display.rig.scale", 1.0))); }
     /** Ticks the client blends a pitch-only correction over (0 = at once: the least lag, the most stepping). */
     private int pitchBlend() { return Math.max(0, plugin.getConfig().getInt("display.rig.pitch-blend-ticks", 0)); }
 
-    /** The largest rig scale that keeps the gun out of the block in front: rays along the view and toward the hand,
-     *  each compared with how far the full-size gun reaches that way (display.rig.reach-hip / reach-aim). */
-    private double wantedScale(Player p, boolean aiming) {
-        double lo = scaleMin(), hi = scaleOpen();
-        if (hi <= lo || !plugin.getConfig().getBoolean("display.rig.wall-check", true)) return lo;
-        double reach = aiming ? plugin.getConfig().getDouble("display.rig.reach-aim", 1.9) : plugin.getConfig().getDouble("display.rig.reach-hip", 1.3);
-        org.bukkit.Location eye = p.getEyeLocation();
-        // Look ahead: the server sees the player a round trip after the client drew them, so test from where the eye will
-        // be a few ticks on (display.rig.scale-lead-ticks), and test a bit further than the gun reaches
-        // (display.rig.scale-margin): the rig is small before the barrel could ever reach the wall.
-        org.bukkit.util.Vector v = p.getVelocity().clone(); v.setY(0);
-        double lead = plugin.getConfig().getDouble("display.rig.scale-lead-ticks", 4) + Math.min(10, p.getPing() / 50.0);
-        double margin = plugin.getConfig().getDouble("display.rig.scale-margin", 0.6);
-        double speed = Math.max(v.length(), p.isSprinting() ? 0.28 : 0);   // velocity of players is often 0 server-side
-        org.bukkit.util.Vector heading = p.getLocation().getDirection().setY(0);
-        if (heading.lengthSquared() > 1e-6) heading.normalize();
-        eye = eye.clone().add(heading.multiply(speed * lead));
-        org.bukkit.util.Vector f = eye.getDirection();
-        double yaw = Math.toRadians(eye.getYaw());
-        org.bukkit.util.Vector right = new org.bukkit.util.Vector(-Math.cos(yaw), 0, -Math.sin(yaw));
-        org.bukkit.util.Vector up = right.clone().crossProduct(f);
-        double[] h = list3("display.rig.hand", new double[]{0.56, -0.52, -0.72});
-        org.bukkit.util.Vector toHand = right.clone().multiply(h[0]).add(up.clone().multiply(h[1])).add(f.clone().multiply(-h[2])).normalize();
-        double rs = hi;
-        org.bukkit.util.Vector below = f.clone().add(up.clone().multiply(-0.45)).normalize();   // the barrel sits below the view line
-        for (org.bukkit.util.Vector dir : aiming ? new org.bukkit.util.Vector[]{f, below} : new org.bukkit.util.Vector[]{f, toHand, below}) {
-            var hit = p.getWorld().rayTraceBlocks(eye, dir, reach * hi + margin, org.bukkit.FluidCollisionMode.NEVER, true);
-            if (hit == null) continue;
-            rs = Math.min(rs, (hit.getHitPosition().distance(eye.toVector()) - 0.05 - margin) / reach);
-        }
-        return Math.max(lo, Math.min(hi, rs));
-    }
     private static double[] vec3(org.bukkit.configuration.ConfigurationSection c, String key, double[] def) {
         List<Double> l = c.getDoubleList(key);
         return l.size() == 3 ? new double[]{l.get(0), l.get(1), l.get(2)} : def;
@@ -487,9 +438,8 @@ final class DisplayRig {
         // gun(blocks) = Pw/16 + (M3/k) r, r = the item model centred at the entity origin
         double[][] g = {{M[0][0]/k, M[0][1]/k, M[0][2]/k, Pw[0]/16}, {M[1][0]/k, M[1][1]/k, M[1][2]/k, Pw[1]/16}, {M[2][0]/k, M[2][1]/k, M[2][2]/k, Pw[2]/16}, {0, 0, 0, 1}};
         double[][] view = mul(hand, g);                     // view space: +X right, +Y up, -Z forward
-        // The whole rig is shrunk toward the eye (display.rig.scale): a uniform scale about the camera leaves the picture on
-        // screen exactly the same (perspective), but the model then lives inside the player's own space instead of
-        // reaching 0.7 blocks into the wall in front - the "gun through walls" of 0.30.
+        // display.rig.scale: a uniform scale about the camera leaves the picture on screen exactly the same (perspective);
+        // 1.0 since 0.36 (the shader, not a shrink, keeps the gun out of walls)
         if (rs != 1.0) view = mul(scale(rs, rs, rs), view);
         // A CENTER-billboarded display's local frame IS view space (+X right, +Y up, +Z toward the camera) - measured on a
         // real 26.3 client (0.30): a translation of (0.6, -0.2, -1.0) shows up right, slightly low, one block ahead. The item
