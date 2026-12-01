@@ -35,7 +35,9 @@ Optional files next to the model, all picked up automatically:
       firstperson_righthand: { rotation: [0, -5, 0], translation: [2, 0, 1], scale: [0.6, 0.6, 0.6] }
 ```
 
-- Muzzle flash: name a cube or a group `flash` (or `muzzle_flash`). It is hidden normally and shown only on the first fire frame(s), with whatever texture you gave it. Without one, a flash cube is generated at the front of the model (`flash: x,y,z` in guns.yml to move it).
+- Muzzle flash: name a cube or a group `flash` (or `muzzle_flash`). It is hidden normally and shown only on the first fire frame(s), with whatever texture you gave it, full bright and rolled by a random angle each shot (0.37). Without one, a flash cube is generated at the front of the model (`flash: x,y,z` in guns.yml to move it).
+- Locators (0.37): a Blockbench locator named `barrel` (or `muzzle`, `muzzle_point`, `muzzle_pos`) marks where shots, the tracer and the flash light leave; one named `shell_eject` (or `ejection_port`, `shell`, `eject`, `casing`) where the brass pops out. An EMPTY group of that name works too. Both follow the bone they sit in through every animation, the sway and the aim, so put them under the bolt / barrel group they belong to. Without them guns.yml `muzzle:` / `eject:` apply.
+- Shell casing (0.37): cubes in a group named `shell_casing`, `bullet_casing`, `casing`, `shell`, `cartridge` or `brass` are the brass: left out of the first-person gun and compiled into the gun's own casing item with your textures, ejected at the `shell_eject` locator (or at that group's pivot). Animate the brass in your fire clip if you like - it is not shown in the gun anyway; the physical casing flies instead.
 
 ## 3. Animations
 

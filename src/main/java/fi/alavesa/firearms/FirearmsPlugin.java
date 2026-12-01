@@ -30,8 +30,11 @@ public final class FirearmsPlugin extends JavaPlugin {
     DisplayRig rig;
     ComposableWeaponAnimator animator;
     ModularBloodPuddleManager blood;
+    WeaponBallisticsOriginSolver origins;
     Viewmodels viewmodels;
     Flash flash;
+    /** Where shots and casings leave the gun: the .bbmodel's barrel / shell_eject locators through the live rig (0.37). */
+    public WeaponBallisticsOriginSolver origins() { return origins; }
     public Viewmodels viewmodels() { return viewmodels; }
     public Flash flash() { return flash; }
     public DisplayRig rig() { return rig; }
@@ -83,6 +86,14 @@ public final class FirearmsPlugin extends JavaPlugin {
             saveConfig();
             getLogger().info("0.36: wall shrink removed (display.rig.scale 1.0), sway off on the sights, barrier-free trigger - run /firearms pack to rebuild the pack (viewmodel shader, hold block).");
         }
+        // 0.37: the shader no longer treats every opaque vertex within two blocks as the rig (blood puddles and ground items
+        // swayed and showed through walls); the hands carry a colour marker instead, written when the skin is applied.
+        // The stamp on every gun changes with it, so the colours are rewritten once - nothing else to migrate.
+        if (!getConfig().getBoolean("rig-037", false)) {
+            getConfig().set("rig-037", true);
+            saveConfig();
+            getLogger().info("0.37: strict viewmodel marker, camera-lead sway, .bbmodel locators - run /firearms pack to rebuild the pack (item shader, casing models, poses.bin locators).");
+        }
         registry = new Registry(this);
         registry.load();
         flash = new Flash(this);
@@ -93,6 +104,7 @@ public final class FirearmsPlugin extends JavaPlugin {
         animator = new ComposableWeaponAnimator(this);
         rig = new DisplayRig(this, registry);
         rig.load();
+        origins = new WeaponBallisticsOriginSolver(this);
         blood = new ModularBloodPuddleManager(this, registry);
         blood.start();
         controller = new FireController(this, registry, ballistics, casings);

@@ -55,6 +55,9 @@ hold:
 
 # ---- Ballistics ----
 ballistics:
+  origin: barrel         # 0.37: the shot leaves the gun's barrel - the .bbmodel's barrel locator carried through the rig's live
+                         # pose (hip / sights, sway, cant, camera lead, mid-reload), wall-guarded, converging onto the crosshair
+                         # (the hit lands where you look). eye = the 0.36 ray from the eye
   tracer: true           # dust tracer along each shot
   tracer-step: 1.5       # blocks between tracer particles
   projectile-drag: 0.06  # per-tick speed loss after the hitscan range (projectile phase)
@@ -122,6 +125,9 @@ blood:
   surface-offset: 0.002  # blocks above the face the tile floats (z-fighting margin)
   tile-scale: 1.0
   view-range: 1.0
+  footprint-fit: true    # 0.37: a tile is scaled and shifted onto the collision footprint it lies on (a fence post's 4 px top
+                         # gets a 4 px tile, a trapdoor edge a strip) and never hangs over open air; such a tile is a lone
+                         # splatter that does not join its neighbours. false = full tiles everywhere (0.35 look)
 
 # Hit zones: multiplier by where the bullet lands on the hitbox (height fraction). Vests do not cover the head.
 damage:
@@ -139,12 +145,22 @@ damage:
 # unless guns.yml names another sound for it.
 
 # ---- Shell casings ----
+# 0.37: the brass comes out of the weapon .bbmodel itself. Cubes in a bone named shell_casing / bullet_casing / casing /
+# shell / cartridge / brass are left out of the first-person rig and compiled into the gun's own casing item (textured from
+# the model's embedded textures), and the shell pops out of the model's shell_eject locator (or ejection_port / shell /
+# eject / casing - a Blockbench locator, or an empty bone of that name) carried through the rig's live pose: hip, sights,
+# sway, cant, camera lead, mid-reload. Without a locator guns.yml eject: stands in; without brass in the model the
+# casing model is models/<gunmodel>_casing.bbmodel, else guns.yml casing: (default "casing"), else a placeholder.
 casings:
   enabled: true
   seconds: 8             # how long a casing lies on the ground
   scale: 0.35
   max: 300               # oldest are removed first
-# per gun: casing: <model> (default "casing", models/casing.bbmodel or a placeholder), eject: "right,up,forward"
+  from-model: true       # the brass modelled in the weapon .bbmodel is the casing (false = the separate model as before)
+  model-length-px: 4.0   # the compiled casing is scaled so its longest edge is this long (the placeholder casing is 4 px), then `scale`
+  speed: 0.16            # blocks/tick a casing leaves the port with (along the locator's normal)
+  eject-local: [1, 0.6, -0.2]   # the throw direction in the shell_eject locator's frame: right, up, back (model axes)
+# per gun: casing: <model> ("none" = no casings), eject: "right,up,forward" (the fallback without a locator)
 
 # ---- Hands modelled in the .bbmodel, painted with the player's skin (see docs/HANDS.md) ----
 # Cubes in groups named hand/arm whose faces use a texture named skin/steve/alex/player/template are turned into one
@@ -241,6 +257,8 @@ grenades:
 # ---- Craters (bullet holes) ----
 craters:
   enabled: true
+  underwater: false      # 0.37: no bullet hole on a face under water (the block in front of it is liquid / waterlogged);
+                         # a fluid itself never gets one - a bullet into water is a splash
   seconds: 90            # how long a crater stays
   max-per-world: 400     # oldest are removed first
   model: crater          # custom_model_data string of the crater item model (you texture it)
@@ -263,8 +281,10 @@ armor:
 # room lights up for a split second. The shot's tracer also starts at the muzzle (per gun `muzzle: right,up,forward`).
 flash:
   frames: 1
-  size: 2.5              # flash cube size in model pixels
+  size: 2.5              # flash cube size in model pixels (the generated flash only - a model with its own flash cubes uses them)
   brightness: 0.65       # 0.1 - 1.0: texture opacity and light level of the flash
+  fullbright: true       # 0.37: the flash part of the rig is drawn at light 15 whatever the room's light
+  random-roll: true      # 0.37: every shot turns the flash by a random angle about the barrel
   light: true
   level: 15
   ticks: 2
@@ -297,6 +317,8 @@ knockback:
 
 # ---- Accuracy ----
 accuracy:
+  flick-penalty: 4.0     # 0.37: extra spread (degrees) x the rotational instability (0..1) left by a fast camera swing;
+  flick-threshold: 0.05  # the instability charges with the camera speed and drains over sway.camera-lead.instability-decay-ticks
   moving-penalty: 1.0    # extra spread (degrees) while walking
   sprint-penalty: 2.5    # extra spread while sprinting
   air-penalty: 2.0       # extra spread while off the ground
@@ -359,6 +381,9 @@ display:
   rig:
     hand: [0.56, -0.52, -0.72]   # where vanilla draws a first-person item, in view space (right, up, back) - do not touch
     offset: [0, 0, 0]            # extra view-space nudge for the whole rig (blocks): right, up, back
+    crouch-glide: true           # 0.37: the client's camera slides to a new eye height (crouch / stand up, half the way per tick)
+                                 # while the rig's origin jumps with the pose; the rig is shifted with the camera through those
+                                 # ticks so it never turns about a point below or above the camera (the crouch pitch sway / dip)
     spacer: true                 # 0.34: the rig rides a client-side spacer that puts it exactly at the eye: no sway when looking
                                  # up/down, no dip when crouching. false = the old pitch correction below (eye-offset, pitch-blend-ticks)
     eye-offset: 0.18             # (spacer false) the rig rides at the player's passenger point, this much above the eyes (standing)
@@ -430,6 +455,26 @@ sway:
     ticks: 4                   # default = the aim transition
     offset: [-0.07, 0.02, 0.0]
     sway-multiplier: 0.6
+  camera-lead:                 # 0.37: the gun leads the camera into a turn and settles back when the mouse stops. Lead =
+    enabled: true              # tanh(angular velocity x sensitivity) x max-degrees per axis (a soft clamp), from the camera's
+    velocity-ticks: 2          # smoothed yaw / pitch speed (degrees per tick, time constant velocity-ticks); the recoil the
+    rise-ticks: 2              # plugin sends is subtracted first. It rises into the turn over rise-ticks and settles back to
+    settle-ticks: 5            # centre over settle-ticks (exponential, no overshoot).
+    hip:
+      max-degrees: 6.0         # at the hip: both axes
+      sensitivity: 0.09        # 10 degrees/tick of mouse -> tanh(0.9) = 72 % of max
+      pitch-share: 0.7         # the vertical lead's cap as a share of max-degrees
+      roll-coupling: 0.15      # roll (degrees) per degree of yaw lead: the gun banks a little into the turn
+    aim:                       # on the sights: NO vertical lead at all, a subtle horizontal one that grows with the flick
+      base-degrees: 1.5        # ordinary tracking (base-velocity degrees/tick) gives this much (1-2 degrees)
+      base-velocity: 2.5
+      max-degrees: 5.0         # a hard flick saturates here (4.5-6), then it damps back to 0
+      roll-coupling: 0.3
+    yaw-sign: 1                # -1 flips the lead's direction on that axis if a client shows it the wrong way round
+    pitch-sign: 1
+    instability-gain: 0.05     # the flick accumulator (0..1) charges with degrees-per-tick x this ...
+    instability-decay-ticks: 8 # ... and drains exponentially with this time constant (6-12); accuracy.flick-penalty uses it
+    recoil-debt-ticks: 20      # how long the plugin remembers the recoil it sent while waiting to see it come back in the camera
   stabilizer:                  # counter view-bobbing. mode shader (default, 0.36): the pack's item shader rebuilds the plain
     mode: shader               # projection from the one the client folds its bobbing into, so the rig does not bob at all - on
     enabled: true              # the client, every frame, exactly (needs pack.viewmodel-shader). mode server: the 0.35 estimate
@@ -485,7 +530,16 @@ flashbang:
 
 # ---- Resource pack generator ----
 pack:
-  viewmodel-shader: true   # 0.36: core/item.vsh override - the rig never behind a wall, no view bobbing on it (glslang-validated)
+  viewmodel-shader: true   # 0.36: core/item.vsh override - the rig never behind a wall, no view bobbing on it (glslang-validated).
+                           # 0.37: only MARKED vertices are the rig (tint alpha 254, or the hand colour marker written into the
+                           # skin colours): blood puddles, ground items and blocks next to the camera are drawn exactly as vanilla
+# ---- Locators (0.37) ----
+# Blockbench locators in the weapon .bbmodel name its reference points: `barrel` (or muzzle, muzzle_point...) is where
+# shots, the tracer and the flash light leave; `shell_eject` (or ejection_port, shell, eject, casing...) is where the brass
+# pops out. An empty bone of that name works too (gun packs made for other systems). Both are carried through the rig's
+# live pose every shot; /firearms rig lists them. Without one guns.yml muzzle: / eject: are used.
+locators:
+  enabled: true
   include-hidden-cubes: false   # cubes hidden in Blockbench (eye icon) are left out and reported; true keeps them
   # CLIENT MEMORY. The client bakes the geometry of a part again for every pose it appears in, so a pack costs every
   # player roughly cubes x faces x frames x 200 bytes of RAM - three TaCZ guns were 6 million quads, over 1 GB, which

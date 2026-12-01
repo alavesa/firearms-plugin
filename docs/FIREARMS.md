@@ -76,6 +76,62 @@ the gun glides onto the sights. A reload started while aiming keeps the aim (the
 sight); a reload started from the hip cannot be aimed through until it is done. On the sights the gun is dead still
 (0.36, `sway.aim-multiplier` 0): no breathing, no walk or run sway; reload and inspect still play.
 
+## 0.37: strict viewmodel marker, camera lead, locators, brass from the model
+
+**The shader leak.** 0.36 treated every opaque vertex within two blocks of the camera as the rig (the skin hands could
+not carry the alpha marker). That caught blood puddles, ground items and blocks next to the camera too: they were
+un-bobbed (so they swayed against the world as you walked) and depth-compressed (so they showed through walls and
+players). 0.37 gates strictly: a vertex is the rig ONLY with a marker - tint alpha 254 (every rig part model), or for the
+hands the **hand marker**: the plugin writes every skin colour it puts on the gun with its three low bits per channel set
+to a fixed pattern (R ..101, G ..010, B ..101 - at most 7/255 off the real colour, invisible) and the shader reads that
+pattern back, within two blocks. Everything else runs the vanilla line `gl_Position = ProjMat * ModelViewMat * Position`
+verbatim. `/firearms pack` rebuilds the shader; the hand colours are rewritten when a gun is next selected.
+
+**Crouch.** The 26.3 client does not jump its camera to the new eye height when the pose changes: `Camera.tick` moves
+it half the remaining way every tick (about nine ticks for the 0.35-block crouch). The rig's origin (the spacer: the
+pose's eye) jumped at once, so for those ticks the gun turned about a point below (crouching) or above (standing up)
+the camera - the old pitch sway and the dip, back whenever Shift was pressed. The server now mirrors that glide and
+shifts the parts by it in the camera frame (`display.rig.crouch-glide`); the parts blend over one tick, so the gun rides
+the camera down and up. The crouch cant itself is unchanged: a roll about the view axis at the hand point, no pitch.
+
+**Camera lead** (`sway.camera-lead`). The camera's angular velocity (degrees per tick, smoothed, the recoil the plugin
+itself sent subtracted) drives a lead rotation that points the gun a little AHEAD into the turn - a soft clamp,
+`tanh(omega * sensitivity) * max-degrees` (6 degrees at the hip) - and settles back to centre with an exponential decay
+once the mouse stops, rising over 2 ticks and settling over 5. On the sights the vertical lead is exactly zero and the
+horizontal one is a subtle 1.5 degrees under ordinary tracking, growing with the yaw speed to a cap of 5 on a flick, with
+a little roll into the turn. A flick also charges a **rotational instability** (0..1, draining over 8 ticks) that widens
+the spread of a shot fired meanwhile (`accuracy.flick-penalty`, 4 degrees x instability). The lead is one more layer of
+the compositor - stance (sprint carry) x crouch cant x camera lead x locomotion sway, about the hand point, in front of
+the hip-to-sights chain and the clip pose - so it never cancels a reload, an inspect or the aim transition.
+
+**Locators** (`locators.enabled`). A Blockbench locator named `barrel` (or `muzzle`, `muzzle_point`, `muzzle_pos`...)
+in the weapon .bbmodel is where shots, the tracer and the flash light leave; one named `shell_eject` (or
+`ejection_port`, `shell`, `eject`, `casing`...) is where the brass pops out. An EMPTY bone of that name works too (TaCZ
+exports have `muzzle_pos` and `shell`). `/firearms pack` carries each locator into the frame of the rig part that owns
+it (models/poses.bin), and every shot the plugin multiplies it through the part's matrix of the pose on screen, the
+hip-to-sights chain, the sway / cant / lead layers and the camera into the world (`WeaponBallisticsOriginSolver`) - so
+the bullet, the tracer and the brass come from the barrel and the port the player actually sees, mid-reload, crouched
+or on the sights. The barrel origin is wall-guarded (a barrel in a block is pulled back to the eye side of it) and the
+ray converges onto the crosshair - it is aimed at the point the eye's ray reaches - so the hit lands where you look
+whatever the gun's pose (`ballistics.origin: eye` restores the 0.36 ray). `/firearms rig` lists the locators.
+
+**Brass and flash from the model** (`casings.from-model`). Cubes in a bone named `shell_casing`, `bullet_casing`,
+`casing`, `shell`, `cartridge` or `brass` are left out of the rig and compiled, with the weapon's own embedded textures,
+into the gun's casing item (`<model>__casing`, scaled so its longest edge is `casings.model-length-px`); `Casings` spawns
+exactly that model at the port and throws it along the port's right-upward normal (`casings.eject-local`). Without brass
+in the model the old `models/<model>_casing.bbmodel` / guns.yml `casing:` / placeholder chain stands. The muzzle flash
+has been the model's own `flash` / `muzzle_flash` cubes since 0.21; 0.37 draws that part full bright (`flash.fullbright`)
+and turns it by a random angle about the barrel on every shot (`flash.random-roll`). The generated flash cube and
+`models/muzzle_flash.png` remain only for a model without a flash of its own.
+
+**Blood and bullet holes.** A blood tile is fitted to the collision footprint it lies on (`blood.footprint-fit`): the
+union of the collision boxes whose face is at that level, so the top of a fence post gets a 4 px tile and a trapdoor
+edge a strip, and no quad ever hangs over open air; such a tile is a lone splatter that does not join its neighbours. A
+spill only runs onto a real surface within `connect-step` of the tile's own level (one block in or out: slab, snow layer,
+stair tread), never into air or a liquid. A bullet into water or lava is a splash, never a hole; the hole's surface is
+resolved again with `FluidCollisionMode.NEVER` from the impact along the bullet, and a face under water gets none unless
+`craters.underwater` is true.
+
 ## No gun in walls, no vanilla bobbing: the viewmodel shader (0.36)
 
 The rig is drawn at its real size (`display.rig.scale` 1.0); the 0.31-0.35 wall shrink is gone. Instead the pack carries
@@ -294,6 +350,10 @@ the thing to send along with the model file.
 | full auto stops mid-magazine while the button is still held | a cell the server overwrote with the real block (spawn protection, a protection plugin cancelling the left click) is re-sent every `hold.refresh-ticks`; the trigger bridges one-tick gaps between cells (`hold.abort-grace-ticks`) and lost swings (`hold.momentum-ticks`). A target closer than ~1.8 blocks still cannot be held on in `ahead` mode; `shell` mode never misses a flick but cannot hold on a target inside the shell |
 | full auto keeps firing a moment after I let go | `hold.momentum-ticks` / `hold.abort-grace-ticks`: at most one extra shot after the client's ABORT; lower them to 1 / 1 for a snappier release at the cost of gaps when the crosshair hops between cells |
 | the gun shows through walls / the pack rejects | the rig is at its real size since 0.36 and only the item core shader keeps it in front of walls: `pack.viewmodel-shader` must be true and the client must have applied the pack (`/firearms rig` line 5; the client log says "Caught error loading resourcepacks" if a core shader failed - then every server pack is dropped). The shader shipped was glslang-validated for 26.3; another pack overriding `core/item.vsh` on the same server wins over ours if it is above it |
+| blood puddles / items on the ground sway as I walk or show through walls (0.36) | the 0.36 shader's two-block proximity rule; 0.37 gates strictly on the markers (`pack.viewmodel-shader`, run `/firearms pack`). If the HANDS now show through walls or bob, the hand colours were not rewritten: re-select the gun (the skin stamp changed) |
+| the gun dips / sways when I crouch or stand up | the client's camera glides to the new eye height over ~9 ticks while the rig jumped; 0.37 mirrors the glide (`display.rig.crouch-glide`). A ping's worth of it remains (the server learns of the crouch a round trip late) |
+| the gun leads the wrong way when I turn | `sway.camera-lead.yaw-sign` / `pitch-sign: -1` (not verified on a client yet); `camera-lead.enabled: false` turns the layer off |
+| shots / casings come from the wrong place | `/firearms rig` lists the locators found; the model needs a Blockbench locator (or an empty bone) named `barrel` and one named `shell_eject` (see 0.37 above); without them guns.yml `muzzle:` / `eject:` apply |
 | the gun still bobs with the world while walking | the shader removes the client's view bobbing from the rig (`sway.stabilizer.mode: shader`, needs the pack). A damage tilt is left alone on purpose. If the pack is not applied, `mode: server` gives the 0.35 server-side estimate |
 | my client has View Bobbing off and the gun still sways | `/viewmodel bobbing off` (the server cannot read the client option); the plugin's walk / run sway is then zero for you |
 | parts of the gun come apart for a moment when aiming in / out (before 0.33) | the client blended each part on its own; since 0.33 the server steps hip-to-aim one tick at a time with one shared transform, and every rig update is one bundle packet |

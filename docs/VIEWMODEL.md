@@ -1,5 +1,38 @@
 # Viewmodel: why a held item cannot be moved per player, and how Firearms does it
 
+## 0.37: only marked vertices are the rig; the crouch glide; the gun leads the turn
+
+**Strict marker.** The 0.36 shader treated every opaque vertex within two blocks of the camera as the rig, because the
+skin hands cannot carry the alpha marker (their per-pixel `custom_model_data` tints are forced opaque by the client).
+That rule also caught blood decals, ground items and blocks next to the camera: un-bobbed, they swayed against the world
+while walking, and depth-compressed, they showed through walls and players. Now the hands carry a **colour marker**: the
+plugin writes every skin colour with its low three bits per channel set to R 101 / G 010 / B 101 (`CoreShaders.markHandColor`,
+at most 7/255 off the skin colour), and the shader (`firearms_hand_marked`) reads the pattern back from the vertex
+colour, still only within two blocks. Nothing without a marker is touched: the else-branch is the vanilla projection line.
+A tinted vanilla item held within two blocks of the camera has a 1 in 512 chance of matching; white vertices never do.
+
+**Crouch glide.** `Camera.tick` in the 26.3 client: `eyeHeight += (entity.getEyeHeight() - eyeHeight) * 0.5` - the
+camera slides to a new eye height over about nine ticks, while the passenger point (and so the spacer's rig origin)
+follows the pose at once. 0.34's spacer fixed the steady state but not those ticks: pressing Shift made the gun turn
+about a point 0.35 blocks below the camera for half a second (and dip), standing up the reverse. `DisplayRig` now mirrors
+the glide (`camEye`, the same formula, from the moment the server sees the pose change) and shifts every part by the
+remaining difference in the camera frame (`upInCamera`), blended over the tick. A ping's worth of lag remains - the
+client changes pose before the server hears of it - which is the limit of what a server can do here.
+
+**Camera lead.** `ComposableWeaponAnimator.tickCamera`: the yaw / pitch deltas the server sees (recoil it sent itself
+subtracted as a debt that the camera pays back a round trip later) are smoothed to an angular velocity; the lead is
+`tanh(omega * sensitivity) * max` per axis at the hip, horizontal-only with a 1.5 degree tracking baseline and a 5 degree
+flick cap on the sights, blended by the eased aim progress, rising over 2 ticks and settling over 5. It is its own
+quaternion in the fixed layer product stance x cant x lead x locomotion. The signs (a right turn = the muzzle toward +X
+in view space, a downward turn = toward -Y) follow the view-space convention measured in 0.30 and are NOT yet verified
+on a client: `sway.camera-lead.yaw-sign` / `pitch-sign` flip them.
+
+**Locators on screen.** `DisplayRig.locator` carries a .bbmodel locator through exactly the chain the parts are sent
+with - the owning part's matrix of the pose on screen, the hand chain at this tick's aim progress with the player's
+/viewmodel offset, the animator's layers about the hand point, the rig scale - and `WeaponBallisticsOriginSolver` turns
+the view-space result into the world along the camera (plus the glide). That is where shots, tracers, the flash light
+and the brass start.
+
 ## 0.36: the gun is never behind a wall, and never bobs with the world
 
 **Walls, without shrinking.** The 0.31-0.35 wall shrink (the rig scaled toward the eye when a block was in reach) is

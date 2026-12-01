@@ -66,6 +66,7 @@ public final class PackGenerator {
     private final Map<String, DisplayPoses> displayPoses = new LinkedHashMap<>();
     private final java.util.Set<String> displayGuns = new java.util.HashSet<>();                          // cmd strings whose first-person model is EMPTY (the rig draws the gun)
     private final java.util.Set<String> displayPartCmds = new java.util.HashSet<>();                      // cmd strings of display-rig part geometry ("<model>__g<suffix>"): tint 0 = the rig marker
+    private final Map<String, String> casingFromModel = new LinkedHashMap<>();                           // gun model -> "<model>__casing": the brass compiled out of the weapon .bbmodel (0.37)
     private final Map<String, List<Integer>> cmdTints = new LinkedHashMap<>();                           // part geometry cmd -> tint indices (skin hands)
 
     static final class DisplayPoses {
@@ -74,6 +75,9 @@ public final class PackGenerator {
         double[] fpRotation = {0, 0, 0}, fpTranslation = {0, 0, 0}, fpScale = {1, 1, 1};   // the gun's first-person display (no crossbow compensation)
         float[][] rest;                                   // part -> 12 floats (3x4 of M in gun px), or null = hidden
         final Map<String, List<float[][]>> clips = new LinkedHashMap<>();   // clip key -> frames (one per tick) -> part -> 12 floats / null
+        // 0.37: the .bbmodel's barrel / shell_eject locators in the frame of the rig part that carries them:
+        // {part index (-1 = static), qx, qy, qz (part space, px), fx, fy, fz (the locator's forward, part space)}
+        final List<String> locatorNames = new ArrayList<>(); final List<Integer> locatorRoles = new ArrayList<>(); final List<double[]> locatorData = new ArrayList<>();
     }
     /** Clip keys the plugin can play; animations mapping to anything else are not baked (anim.bake-unknown: true bakes them anyway). */
     private static final java.util.Set<String> KNOWN_CLIPS = java.util.Set.of("fire", "reload", "equip", "pump", "inspect", "aim", "unpin", "throw");
@@ -209,7 +213,7 @@ public final class PackGenerator {
         boolean shell = "shell".equalsIgnoreCase(plugin.getConfig().getString("hold.mode", "ahead"));
         boolean hideLines = shell && plugin.getConfig().getBoolean("hold.shell-hide-outline", true);
         for (var sh : CoreShaders.files(vmShader, hideLines).entrySet()) putBytes(sh.getKey(), sh.getValue());
-        if (vmShader) report.add("viewmodel shader: core/item.vsh - the first-person rig (tint alpha 254) is drawn in the front 5 % of the depth buffer at its real size, never behind a wall, with the client's view bobbing removed from it (pack.viewmodel-shader)");
+        if (vmShader) report.add("viewmodel shader: core/item.vsh - the first-person rig (tint alpha 254; the skin hands by the 0.37 colour marker in their low bits) is drawn in the front 5 % of the depth buffer at its real size, never behind a wall, with the client's view bobbing removed from it; every unmarked vertex (blood, items, blocks) is vanilla (pack.viewmodel-shader)");
         if (hideLines) report.add("hold shell: core/rendertype_lines.vsh - block outlines nearer than 2.6 blocks are not drawn (the envelope's outline)");
         if (plugin.getConfig().getBoolean("hold.hide-block", true) && plugin.trigger() != null && plugin.trigger().multiface()) {
             Material hb = plugin.trigger().holdBlock();
@@ -249,6 +253,7 @@ public final class PackGenerator {
         }
         for (var e : skinOrder.entrySet()) { idx.set(e.getKey() + ".skin-classic", e.getValue()[0]); idx.set(e.getKey() + ".skin-slim", e.getValue()[1]); }
         for (String g : displayGuns) idx.set(g + ".display", true);
+        for (var e : casingFromModel.entrySet()) idx.set(e.getKey() + ".casing-model", e.getValue());
         List<String> dedup = new ArrayList<>(new LinkedHashSet<>(warnings));   // the same cube is baked per variant
         warnings.clear(); warnings.addAll(dedup);
         File zip = new File(plugin.getDataFolder(), "Firearms-pack.zip");
@@ -843,7 +848,7 @@ public final class PackGenerator {
 
     /** The keys every per-model map holds right now; rollback() removes whatever was added since. */
     private final class Snapshot {
-        private final List<Map<?, ?>> maps = List.of(files, cmdToModel, animIndex, frameStartIndex, clipNameIndex, clipSoundIndex, fpVariant, fpTints, iconOf, handVariant, handTints, skinOrder, compositeParts, bytesPerModel);
+        private final List<Map<?, ?>> maps = List.of(files, cmdToModel, animIndex, frameStartIndex, clipNameIndex, clipSoundIndex, fpVariant, fpTints, iconOf, handVariant, handTints, skinOrder, compositeParts, bytesPerModel, casingFromModel);
         private final List<java.util.Set<Object>> keys = new ArrayList<>();
         Snapshot() { for (Map<?, ?> m : maps) keys.add(new java.util.HashSet<>(m.keySet())); }
         void rollback() { for (int i = 0; i < maps.size(); i++) { java.util.Set<Object> had = keys.get(i); maps.get(i).keySet().removeIf(k -> !had.contains(k)); } }
@@ -1159,6 +1164,7 @@ public final class PackGenerator {
     private static final class Cube {
         String uuid, name = ""; double[] from, to, origin = {0, 0, 0}, rotation = {0, 0, 0}; double inflate = 0; JsonObject faces; Bone bone;
         boolean flash;   // a muzzle-flash cube modelled in the .bbmodel: hidden except on the flash frames
+        boolean casing;  // the brass modelled in the .bbmodel (0.37): compiled into the gun's own casing model, left out of the rig
         int tint = -1;   // >= 0: a skin pixel quad (hands) - face texture #skin, this tint index
         boolean mirror, boxUv; double[] uvOffset = {0, 0};
     }
@@ -1391,6 +1397,40 @@ public final class PackGenerator {
             if (fl) flashCubes++;
         }
         if (flashCubes > 0) report.add(name + ": muzzle flash taken from the model (" + flashCubes + " cube(s) named flash)");
+        // --- 0.37: the brass modelled inside the gun (a bone / cubes named shell_casing, bullet_casing, casing, shell...)
+        // becomes the gun's own casing item and is left out of the rig; the barrel / shell_eject reference points come from
+        // the file's locators (or an empty bone of that name, as gun packs made for other systems have)
+        int casingCubes = 0;
+        if (plugin.getConfig().getBoolean("casings.from-model", true)) for (Cube c : cubes.values()) {
+            boolean cs = BBModelLocatorAndVFXCompiler.isCasingName(c.name);
+            for (Bone w = c.bone; w != null && !cs; w = w.parent) cs = BBModelLocatorAndVFXCompiler.isCasingName(w.name);
+            c.casing = cs && !c.flash;
+            if (c.casing) casingCubes++;
+        }
+        List<BBModelLocatorAndVFXCompiler.Locator> locators = new ArrayList<>();
+        if (plugin.getConfig().getBoolean("locators.enabled", true)) {
+            for (var l : BBModelLocatorAndVFXCompiler.parseLocators(root)) if (l.role != null) locators.add(l);
+            java.util.Set<WeaponBallisticsOriginSolver.Role> have = new java.util.HashSet<>();
+            for (var l : locators) have.add(l.role);
+            Map<String, String> boneNames = new LinkedHashMap<>(); Map<String, double[]> boneOrigins = new HashMap<>(); Map<String, Integer> cubeCount = new HashMap<>();
+            for (Bone b : bones.values()) { boneNames.put(b.uuid, b.name); boneOrigins.put(b.uuid, b.origin); }
+            for (Cube c : cubes.values()) for (Bone w = c.bone; w != null; w = w.parent) cubeCount.merge(w.uuid, 1, Integer::sum);
+            locators.addAll(BBModelLocatorAndVFXCompiler.emptyBoneLocators(boneNames, boneOrigins, cubeCount, have));
+            if (!have.contains(WeaponBallisticsOriginSolver.Role.SHELL_EJECT) && casingCubes > 0) {
+                // no port locator but brass in the model: the casings leave from where the modeller put the brass
+                for (Cube c : cubes.values()) if (c.casing) {
+                    var l = new BBModelLocatorAndVFXCompiler.Locator();
+                    Bone cb = c.bone; while (cb != null && !BBModelLocatorAndVFXCompiler.isCasingName(cb.name)) cb = cb.parent;
+                    l.uuid = cb != null ? cb.uuid : c.uuid; l.name = cb != null ? cb.name : c.name; l.parentUuid = cb != null ? cb.uuid : (c.bone != null ? c.bone.uuid : null);
+                    l.position = cb != null ? cb.origin.clone() : new double[]{(c.from[0] + c.to[0]) / 2, (c.from[1] + c.to[1]) / 2, (c.from[2] + c.to[2]) / 2};
+                    l.role = WeaponBallisticsOriginSolver.Role.SHELL_EJECT; l.fromBone = true;
+                    locators.add(l); have.add(l.role);
+                    break;
+                }
+            }
+            if (!locators.isEmpty()) report.add(name + ": locators " + locators + " (barrel = where shots and the flash leave, shell_eject = where the brass pops out; carried through the rig's live pose)");
+            else report.add(name + ": no barrel / shell_eject locator in the model - guns.yml muzzle: / eject: offsets are used (add a Blockbench locator named barrel and one named shell_eject to the model to place them exactly)");
+        }
 
         // --- hands with the player's skin: cubes in groups named hand/arm whose faces use a "skin" texture are
         // exploded into one quad per skin pixel (tinted from custom_model_data.colors); "_slim" groups form the
@@ -1562,6 +1602,7 @@ public final class PackGenerator {
         List<Clip> clipList = new ArrayList<>();
         for (var pe : picked) clipList.add(pe.getValue());
         CompositeModel comp = composite ? new CompositeModel(name, mpath, cubes, cubesC, cubesS, bones, textures, display, texIndex, texRes, S, flashAt, handsOn, slimOn, hideGroups, base, clipList) : null;
+        if (casingCubes > 0 && comp != null) casingModel(name, mpath, cubes, textures, texIndex, texRes, comp);
         // display mode: the first-person gun is a rig of client-side item_display entities (one per part, interpolated by
         // the client); the pack then holds only the part geometry, no frames at all. Config anim.mode: display, or per gun.
         String modeCfg = plugin.getConfig().getString("anim.mode", "display");
@@ -1577,7 +1618,7 @@ public final class PackGenerator {
         if (composite) {
             String primary = comp.emitPose(name, mpath, null, 0, false);
             cmdToModel.put(name, primary);   // a real model path is still needed for the report / validation
-            report.add(name + ": composite mode - " + comp.partCount() + " part(s) for " + comp.animated.size() + " animated bone(s): " + comp.boneParts + " bone part(s), " + comp.displayParts + " display-rotated part(s) (cubes whose rotation is not one Java axis at a 22.5 step carry it in their display transform); " + comp.folded + " cube(s) of static groups folded into the animated bone above them" + (hiddenSkipped > 0 ? "; " + hiddenSkipped + " cube(s) hidden in Blockbench left out (pack.include-hidden-cubes: true keeps them)" : "") + (comp.hiddenByGroup > 0 ? "; " + comp.hiddenByGroup + " cube(s) left out by hide-groups" : "") + (comp.alwaysHidden > 0 ? "; " + comp.alwaysHidden + " cube(s) scaled to nothing by the base pose left out" : ""));
+            report.add(name + ": composite mode - " + comp.partCount() + " part(s) for " + comp.animated.size() + " animated bone(s): " + comp.boneParts + " bone part(s), " + comp.displayParts + " display-rotated part(s) (cubes whose rotation is not one Java axis at a 22.5 step carry it in their display transform); " + comp.folded + " cube(s) of static groups folded into the animated bone above them" + (hiddenSkipped > 0 ? "; " + hiddenSkipped + " cube(s) hidden in Blockbench left out (pack.include-hidden-cubes: true keeps them)" : "") + (comp.hiddenByGroup > 0 ? "; " + comp.hiddenByGroup + " cube(s) left out by hide-groups" : "") + (comp.alwaysHidden > 0 ? "; " + comp.alwaysHidden + " cube(s) scaled to nothing by the base pose left out" : "") + (comp.casingLeftOut > 0 ? "; " + comp.casingLeftOut + " casing cube(s) compiled into the casing item instead" : ""));
             if (hiddenSkipped > 0) warnings.add(name + ": " + hiddenSkipped + " cube(s) are hidden in Blockbench (eye icon) and were left out - unhide them, or set pack.include-hidden-cubes: true");
             hiddenSkipped = 0;
             if (!comp.groupNames.isEmpty()) report.add(name + ": groups with cubes: " + comp.groupNames + "  (guns.yml  hide-groups: [name, ...]  leaves any of them out)");
@@ -1590,7 +1631,7 @@ public final class PackGenerator {
         }
 
         if (displayMode) {
-            exportDisplayPoses(name, comp, picked, soundsOf, fpRaw);
+            exportDisplayPoses(name, comp, picked, soundsOf, fpRaw, locators, bones);
             report.add(name + ": DISPLAY mode - first person is a rig of " + comp.partCount() + " item_display part(s) interpolated by the client; no frames in the pack");
             return;
         }
@@ -1671,8 +1712,18 @@ public final class PackGenerator {
     /** Display mode: every clip sampled once per tick (the client interpolates between ticks), the rest pose, the aim
      *  pose; the part geometry is registered as items of its own ("<model>__g<suffix>") and the gun's own first-person
      *  model becomes empty. Clips are still listed in anim-index.yml for their lengths and sounds. */
-    private void exportDisplayPoses(String name, CompositeModel comp, List<Map.Entry<String, Clip>> picked, Map<String, List<String>> soundsOf, JsonObject fpRaw) {
+    private void exportDisplayPoses(String name, CompositeModel comp, List<Map.Entry<String, Clip>> picked, Map<String, List<String>> soundsOf, JsonObject fpRaw,
+                                    List<BBModelLocatorAndVFXCompiler.Locator> locators, Map<String, Bone> bones) {
         DisplayPoses dp = new DisplayPoses();
+        // the locators, each in the frame of the rig part that carries it (DisplayRig.locator puts them on the screen)
+        List<Double> el = plugin.getConfig().getDoubleList("casings.eject-local");
+        double[] ejectLocal = el != null && el.size() == 3 ? new double[]{el.get(0), el.get(1), el.get(2)} : new double[]{1, 0.6, -0.2};
+        for (var l : locators) {
+            if (l.role == null) continue;
+            Bone b = l.parentUuid == null ? null : bones.get(l.parentUuid);
+            double[] f = BBModelLocatorAndVFXCompiler.localForward(l.rotation, l.role, ejectLocal);
+            dp.locatorNames.add(l.name); dp.locatorRoles.add(l.role.ordinal()); dp.locatorData.add(comp.locatorInPart(b, l.position, f));
+        }
         for (CompositeModel.Part part : comp.parts) {
             comp.writeGeometry(part);
             String cmd = name + "__g" + part.suffix;
@@ -1711,7 +1762,7 @@ public final class PackGenerator {
         File f = new File(dir, "poses.bin");
         if (displayPoses.isEmpty()) { f.delete(); return; }
         try (java.io.DataOutputStream out = new java.io.DataOutputStream(new java.io.BufferedOutputStream(new java.io.FileOutputStream(f), 1 << 16))) {
-            out.writeUTF("FPOSES1");
+            out.writeUTF("FPOSES2");
             out.writeInt(displayPoses.size());
             for (var e : displayPoses.entrySet()) {
                 DisplayPoses dp = e.getValue();
@@ -1722,6 +1773,14 @@ public final class PackGenerator {
                 writeFrame(out, dp.rest);
                 out.writeInt(dp.clips.size());
                 for (var c : dp.clips.entrySet()) { out.writeUTF(c.getKey()); out.writeInt(c.getValue().size()); for (float[][] fr : c.getValue()) writeFrame(out, fr); }
+                // FPOSES2: the locators
+                out.writeInt(dp.locatorNames.size());
+                for (int i = 0; i < dp.locatorNames.size(); i++) {
+                    out.writeUTF(dp.locatorNames.get(i)); out.writeByte(dp.locatorRoles.get(i));
+                    double[] d = dp.locatorData.get(i);
+                    out.writeInt((int) d[0]);
+                    for (int k = 1; k < 7; k++) out.writeDouble(d[k]);
+                }
             }
         }
     }
@@ -2147,6 +2206,7 @@ public final class PackGenerator {
         for (Cube c : cubes.values()) if (c.flash) modelHasFlash = true;
         for (Cube c : cubes.values()) {
             if (c.flash && flashAt == null) continue;   // the model's own muzzle flash: only on the flash frames
+            if (c.casing) continue;                     // the brass is its own item (the casing model), never part of the gun
             Baked bb = c.bone == null ? null : bakeBone(c.bone, baked, rot, pos, name, warned);
             // The ONE residual rotation a Java cube gets: the nearest rotated bone up the chain (same-axis angles
             // further up are folded in), else the cube's own residual. Exact 90-degree parts are already in `place`.
@@ -2281,6 +2341,44 @@ public final class PackGenerator {
     }
 
     /** Flash position in model px: guns.yml `flash: x,y,z`, else the centre of the model's front (north, -Z) face. */
+    /** The brass modelled in the gun as the gun's own casing item ("<model>__casing"): every casing cube as it sits in the
+     *  rest pose (bone chain + its own rotation, as an axis-aligned box), recentred and scaled to the placeholder casing's
+     *  length, textured from the weapon's own embedded textures. */
+    private void casingModel(String name, String mpath, Map<String, Cube> cubes, JsonObject textures, Map<String, Integer> texIndex, List<double[]> texRes, CompositeModel comp) {
+        List<BBModelLocatorAndVFXCompiler.CasingBox> boxes = new ArrayList<>();
+        for (Cube c : cubes.values()) {
+            if (!c.casing) continue;
+            double[][] W = mul(comp.restWorld(c.bone), mul(mul(translate(c.origin[0], c.origin[1], c.origin[2]), rotZYX(c.rotation)), translate(-c.origin[0], -c.origin[1], -c.origin[2])));
+            double[] lo = {1e9, 1e9, 1e9}, hi = {-1e9, -1e9, -1e9};
+            for (int corner = 0; corner < 8; corner++) {
+                double[] v = { (corner & 1) == 0 ? c.from[0] - c.inflate : c.to[0] + c.inflate, (corner & 2) == 0 ? c.from[1] - c.inflate : c.to[1] + c.inflate, (corner & 4) == 0 ? c.from[2] - c.inflate : c.to[2] + c.inflate };
+                double[] w = apply(W, v);
+                for (int i = 0; i < 3; i++) { lo[i] = Math.min(lo[i], w[i]); hi[i] = Math.max(hi[i], w[i]); }
+            }
+            JsonObject faces = c.faces;
+            boolean needBox = c.boxUv;
+            if (!needBox) for (String f : FACE) if (faces.has(f) && faces.get(f).isJsonObject() && !faces.getAsJsonObject(f).has("uv")) needBox = true;
+            if (needBox) { boolean anyUv = false; for (String f : FACE) if (faces.has(f) && faces.get(f).isJsonObject() && faces.getAsJsonObject(f).has("uv")) anyUv = true; if (!anyUv) faces = boxUvFaces(c, faces); }
+            boxes.add(new BBModelLocatorAndVFXCompiler.CasingBox(lo, hi, faces, c.boxUv));
+        }
+        if (boxes.isEmpty()) return;
+        JsonObject model = BBModelLocatorAndVFXCompiler.casingModel(boxes, textures, bf -> {
+            if (!bf.has("uv")) return null;
+            Integer idx = texIdx(bf, texIndex);
+            if (idx == null) idx = 0;
+            double[] res = idx < texRes.size() ? texRes.get(idx) : new double[]{16, 16};
+            double[] uv = vec4(bf.get("uv"));
+            if (Math.abs(uv[0] - uv[2]) < 1e-9 || Math.abs(uv[1] - uv[3]) < 1e-9) return null;
+            return new double[]{ uv[0] * 16 / res[0], uv[1] * 16 / res[1], uv[2] * 16 / res[0], uv[3] * 16 / res[1], idx };
+        }, plugin.getConfig().getDouble("casings.model-length-px", 4.0));
+        String cpath = mpath + "__casing", cmd = name + "__casing";
+        put("assets/" + NS + "/models/item/" + cpath + ".json", GSON.toJson(model));
+        cmdToModel.put(cmd, cpath);
+        cmdKind.put(cmd, "casing");
+        casingFromModel.put(name, cmd);
+        report.add(name + ": shell casing compiled from the model (" + boxes.size() + " cube(s) named casing / shell, left out of the rig) -> item " + cmd + ", ejected by Casings");
+    }
+
     private double[] flashSpot(String model, Map<String, Cube> cubes) {
         for (GunType g : registry.guns()) if (g.model().equals(model) && g.flashAt() != null) return g.flashAt();
         if (cubes.isEmpty()) return new double[]{8, 8, -2};
@@ -2316,7 +2414,7 @@ public final class PackGenerator {
         final Bone root = new Bone();                        // virtual bone for cubes outside any group
         final List<Part> parts = new ArrayList<>();
         final Clip base;                                     // the base pose (static_idle), layered under everything
-        int boneParts, displayParts, hiddenByGroup, alwaysHidden, folded;
+        int boneParts, displayParts, hiddenByGroup, alwaysHidden, folded, casingLeftOut;
         final List<String> groupNames = new ArrayList<>();
         final java.util.Set<String> animated = new java.util.HashSet<>();   // bones some clip moves: the only ones that need a part of their own
 
@@ -2352,6 +2450,7 @@ public final class PackGenerator {
             Map<String, Part> byRotation = new LinkedHashMap<>();
             java.util.Set<String> namesSeen = new LinkedHashSet<>();
             java.util.function.BiConsumer<Cube, Integer> add = (c, variant) -> {
+                if (c.casing) { casingLeftOut++; return; }   // the brass is the casing item, not a rig part
                 Bone b = c.bone == null ? root : c.bone;
                 for (Bone w = b; w != root && w != null; w = w.parent) {
                     if (w.hidden && !keepHidden) { hiddenSkipped++; return; }
@@ -2435,6 +2534,30 @@ public final class PackGenerator {
         }
 
         int partCount() { return parts.size(); }
+
+        /** A bone's world matrix at rest (rest pose + the base pose), gun px. */
+        double[][] restWorld(Bone b) { return world(b == null ? root : b, null, 0, new HashMap<>()); }
+
+        /**
+         * A locator in the frame of the rig part that carries it: {part index (-1 = no part: static in gun space), qx, qy,
+         * qz, fx, fy, fz}. The part is one of the owner bone's (the nearest animated ancestor, as for cubes), preferably a
+         * bone part (its space IS the owner's local space); a display part's own rotation is undone. `p` is the locator's
+         * position in its bone's frame (Blockbench model px), `f` its forward there.
+         */
+        double[] locatorInPart(Bone b, double[] p, double[] f) {
+            Map<Bone, double[][]> cache = new HashMap<>();
+            Bone owner = b == null ? root : b;
+            while (owner != root && owner != null && !animated.contains(owner.uuid)) owner = owner.parent;
+            if (owner == null) owner = root;
+            double[][] A = mul(invertAffine(world(owner, null, 0, cache)), world(b == null ? root : b, null, 0, cache));
+            int idx = -1;
+            for (int i = 0; i < parts.size() && idx < 0; i++) { Part pt = parts.get(i); if (pt.bone == owner && !pt.displayPart && pt.variant == 0) idx = i; }
+            for (int i = 0; i < parts.size() && idx < 0; i++) if (parts.get(i).bone == owner) idx = i;
+            double[][] T = idx < 0 ? A : mul(invertAffine(parts.get(idx).extra), A);
+            double[] q = apply(T, p);
+            double[] fd = BBModelLocatorAndVFXCompiler.normalise(BBModelLocatorAndVFXCompiler.linear(T, f));
+            return new double[]{idx, q[0], q[1], q[2], fd[0], fd[1], fd[2]};
+        }
 
         /** Every part's world matrix (gun px, 3x4 as 12 floats) at this pose, null = hidden (scaled away, or a flash
          *  part off a flash frame). The rig applies the gun's first-person display and the hand placement itself. */

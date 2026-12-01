@@ -36,7 +36,11 @@ final class DisplayRig {
         double[] fpRotation, fpTranslation, fpScale;
         float[][] rest;
         final Map<String, List<float[][]>> clips = new LinkedHashMap<>();
+        final List<Loc> locators = new ArrayList<>();      // 0.37: barrel / shell_eject points of the .bbmodel (poses.bin FPOSES2)
+        Loc locator(WeaponBallisticsOriginSolver.Role role) { for (Loc l : locators) if (l.role == role) return l; return null; }
     }
+    /** A locator in the frame of the rig part that carries it: position q and forward f in part space (gun px), part -1 = static. */
+    record Loc(String name, WeaponBallisticsOriginSolver.Role role, int part, double[] q, double[] f) { }
     private static final class Active {
         String model; ModelPoses poses; GunType gun;
         List<NmsDisplay.Part> parts = new ArrayList<>();   // index = part index, null = not shown for this player (other hand variant)
@@ -50,6 +54,10 @@ final class DisplayRig {
         float spacerHeight;                                // eye height - passenger point, sent last
         boolean swayShown;                                 // the animator's layers were away from rest at the last send
         int lastSendTick = -1000;
+        // 0.37: the client's camera glides to a new eye height (crouch, stand up: half the way per tick, Camera.tick) while
+        // the rig's origin jumps with the pose. camEye mirrors that glide; glide = camera - pose eye, compensated per tick.
+        double camEye = Double.NaN, glide; boolean glideShown;
+        double flashRoll;                                  // 0.37: the muzzle flash's random roll about the barrel for this shot (radians)
     }
 
     private final FirearmsPlugin plugin;
@@ -65,7 +73,8 @@ final class DisplayRig {
         File f = new File(new File(plugin.getDataFolder(), "models"), "poses.bin");
         if (!f.isFile()) return;
         try (DataInputStream in = new DataInputStream(new java.io.BufferedInputStream(new java.io.FileInputStream(f), 1 << 16))) {
-            if (!in.readUTF().equals("FPOSES1")) throw new java.io.IOException("unknown poses.bin version");
+            String version = in.readUTF();
+            if (!version.equals("FPOSES1") && !version.equals("FPOSES2")) throw new java.io.IOException("unknown poses.bin version " + version);
             int n = in.readInt();
             for (int m = 0; m < n; m++) {
                 ModelPoses mp = new ModelPoses();
@@ -78,6 +87,17 @@ final class DisplayRig {
                 mp.rest = readFrame(in, parts);
                 int clips = in.readInt();
                 for (int c = 0; c < clips; c++) { String key = in.readUTF(); int frames = in.readInt(); List<float[][]> list = new ArrayList<>(frames); for (int fr = 0; fr < frames; fr++) list.add(readFrame(in, parts)); mp.clips.put(key, list); }
+                if (version.equals("FPOSES2")) {
+                    int nl = in.readInt();
+                    for (int l = 0; l < nl; l++) {
+                        String ln = in.readUTF(); int role = in.readByte(); int part = in.readInt();
+                        double[] q = new double[3], fw = new double[3];
+                        for (int k = 0; k < 3; k++) q[k] = in.readDouble();
+                        for (int k = 0; k < 3; k++) fw[k] = in.readDouble();
+                        WeaponBallisticsOriginSolver.Role[] roles = WeaponBallisticsOriginSolver.Role.values();
+                        if (role >= 0 && role < roles.length && part < parts) mp.locators.add(new Loc(ln, roles[role], part, q, fw));
+                    }
+                }
                 models.put(name, mp);
             }
             plugin.getLogger().info("Display rig: poses for " + models.keySet());
@@ -116,7 +136,11 @@ final class DisplayRig {
                 ItemStack stack = src.clone();
                 stack.setAmount(1);
                 registry.setModel(stack, mp.partCmd[i]);
-                a.parts.add(NmsDisplay.create(p, stack, range));
+                NmsDisplay.Part part = NmsDisplay.create(p, stack, range);
+                // 0.37: the muzzle flash (the model's own, variant 3, or the generated cube, 4) is drawn full bright whatever
+                // the room's light; every other part takes the light where it is, like a held item
+                if ((v == 3 || v == 4) && plugin.getConfig().getBoolean("flash.fullbright", true)) NmsDisplay.brightness(part, 15, 15);
+                a.parts.add(part);
             }
             a.current = mp.rest;
             a.lastSent = new double[mp.partCmd.length][][];
@@ -170,7 +194,9 @@ final class DisplayRig {
         a.stretch = totalTicks > 0 ? (double) totalTicks / Math.max(1, frames.size() - 1) : 1.0;
         a.then = then;
         a.current = frames.get(0);
-        send(p, a, 1, false);
+        // 0.37: every shot turns the flash by a random angle about the barrel, so no two flashes look alike
+        if (clip.startsWith("fire") && plugin.getConfig().getBoolean("flash.random-roll", true)) a.flashRoll = java.util.concurrent.ThreadLocalRandom.current().nextDouble() * Math.PI * 2;
+        send(p, a, 1, true);
     }
 
     /** Re-send every part with the current settings (after /viewmodel). */
@@ -238,6 +264,19 @@ final class DisplayRig {
                     try { NmsDisplay.spacerHeight(a.spacer, h); NmsDisplay.update(p, a.spacer); } catch (Exception ex) { plugin.getLogger().warning("Display rig spacer update failed: " + ex); }
                 }
             }
+            // 0.37: the crouch glide. The client's camera does not jump to the new eye height when the pose changes: Camera.tick
+            // moves it half the remaining way every tick (verified in the 26.3 client), while the rig's origin (the spacer,
+            // the pose's eye) jumps at once. For those ~6 ticks the gun turned about a point below (crouching) or above
+            // (standing up) the camera - the old pitch sway and the dip, back whenever Shift was pressed. The same glide is
+            // mirrored here and the parts are shifted by it in the camera frame, so the rig stays on the camera through it.
+            double eyeNow = p.getEyeHeight();
+            if (Double.isNaN(a.camEye) || Math.abs(a.camEye - eyeNow) > 1.5) a.camEye = eyeNow;
+            a.camEye += (eyeNow - a.camEye) * 0.5;
+            a.glide = a.spacer != null && plugin.getConfig().getBoolean("display.rig.crouch-glide", true) ? a.camEye - eyeNow : 0;
+            if (Math.abs(a.glide) < 5e-4) { a.glide = 0; a.camEye = eyeNow; }
+            boolean gliding = a.glide != 0 || a.glideShown;
+            a.glideShown = a.glide != 0;
+            if (gliding) { duration = Math.max(1, duration); switchAim = true; }   // every part moves with the camera, blended over the tick
             // the sway layers move every tick while the player walks or breathes: send with a short blend and skip steps too
             // small to see; once they settle, one last send puts the gun back exactly at rest
             boolean swaying = !animator().resting(st);
@@ -264,7 +303,8 @@ final class DisplayRig {
         boolean cameraMoved = a.spacer == null && (Math.abs(pitch - a.lastPitch) > 0.5 || sneak != a.lastSneak);
         if (!all && duration == 0 && !cameraMoved) return;
         a.lastPitch = pitch; a.lastSneak = sneak;
-        double[][] offC = a.spacer != null ? new double[][]{{0}, {0}, {0}} : eyeOffsetInCamera(pitch, sneak);
+        // with the spacer the only correction left is the crouch glide: the camera sits `glide` above the rig's origin
+        double[][] offC = a.spacer != null ? (a.glide != 0 ? upInCamera(pitch, -a.glide) : new double[][]{{0}, {0}, {0}}) : eyeOffsetInCamera(pitch, sneak);
         // H = the gun's hip pose + this player's /viewmodel offset; A = the fixed aim pose for everyone (guns.yml aim-pose,
         // on top of the aim clip's end pose), with no player offset, so a customised H never moves the shared sight line
         Viewmodels.Setting vm = plugin.viewmodels() != null ? plugin.viewmodels().of(p) : new Viewmodels.Setting();
@@ -280,7 +320,7 @@ final class DisplayRig {
             float[] m = a.current[i];
             double[][] tf;
             if (m == null) tf = hiddenTransform();
-            else tf = transformFor(a.poses, i, m, hand, offC, rigScale());
+            else tf = transformFor(a.poses, i, m, hand, offC, rigScale(), (a.poses.partVariant[i] == 3 || a.poses.partVariant[i] == 4) ? a.flashRoll : 0);
             if (!all && same(tf, a.lastSent[i], tol)) continue;
             a.lastSent[i] = tf;
             if (all && i < 6 && plugin.getConfig().getBoolean("display.rig.debug", false))
@@ -406,6 +446,63 @@ final class DisplayRig {
         return new double[]{c.x, c.y, -c.z};
     }
 
+    /**
+     * A locator of the gun on screen, in view space (+X right, +Y up, +Z toward the camera, blocks from the camera):
+     * {x, y, z, dx, dy, dz} - position and the locator's forward (unit) - or null when this player shows no rig, the rig's
+     * model has no such locator, or nothing is loaded. The chain is the one the parts are sent with: the part's matrix of
+     * the pose on screen (the frame of a playing clip, the hip / sights blend, the rest), the hand chain at this tick's
+     * aim progress and this player's /viewmodel offset, the animator's layers (sway, cant, camera lead, sprint) about the
+     * hand point, the rig scale. The camera glide is not in here (it is a camera offset: see {@link #cameraGlide}).
+     */
+    float[] locator(Player p, WeaponBallisticsOriginSolver.Role role) {
+        Active a = active.get(p.getUniqueId());
+        if (a == null || a.poses == null) return null;
+        Loc loc = a.poses.locator(role);
+        if (loc == null) return null;
+        float[] m = null;
+        if (loc.part() >= 0) {
+            if (a.current != null && loc.part() < a.current.length) m = a.current[loc.part()];
+            if (m == null && loc.part() < a.poses.rest.length) m = a.poses.rest[loc.part()];
+        }
+        double[][] M = m == null ? identity() : new double[][]{{m[0], m[1], m[2], m[3]}, {m[4], m[5], m[6], m[7]}, {m[8], m[9], m[10], m[11]}, {0, 0, 0, 1}};
+        double[] P = apply(M, loc.q());
+        double[] F = linear(M, loc.f());
+        Viewmodels.Setting vm = plugin.viewmodels() != null ? plugin.viewmodels().of(p) : new Viewmodels.Setting();
+        double[] pivot = new double[3];
+        double[][] hand = handChain(a.poses, vm, a.aimT, a.gun.aimPose(), pivot);
+        double[] view = apply(hand, new double[]{P[0] / 16, P[1] / 16, P[2] / 16});
+        double[] vdir = linear(hand, F);
+        ComposableWeaponAnimator.State st = animator() != null ? animator().peek(p.getUniqueId()) : null;
+        org.joml.Vector3f pos = new org.joml.Vector3f((float) view[0], (float) view[1], (float) view[2]);
+        org.joml.Vector3f dir = new org.joml.Vector3f((float) vdir[0], (float) vdir[1], (float) vdir[2]);
+        if (st != null && animator().enabled()) {
+            org.joml.Vector3f pv = new org.joml.Vector3f((float) pivot[0], (float) pivot[1], (float) pivot[2]);
+            pos = animator().carry(st, pv, pos);
+            dir = animator().carryDirection(st, dir);
+        }
+        pos.mul((float) rigScale());
+        if (dir.lengthSquared() < 1e-12) dir.set(0, 0, -1); else dir.normalize();
+        return new float[]{pos.x, pos.y, pos.z, dir.x, dir.y, dir.z};
+    }
+
+    /** How far above the pose's eye the camera still is (the crouch glide the rig is compensating), blocks; 0 at rest. */
+    double cameraGlide(Player p) { Active a = active.get(p.getUniqueId()); return a == null ? 0 : a.glide; }
+
+    /** Which of this gun's locators are loaded (for /firearms rig). */
+    List<String> locatorNames(Player p) {
+        Active a = active.get(p.getUniqueId());
+        List<String> out = new ArrayList<>();
+        if (a != null) for (Loc l : a.poses.locators) out.add(l.role() + "=" + l.name() + (l.part() >= 0 ? " (part " + l.part() + ")" : " (static)"));
+        return out;
+    }
+
+    private static double[] apply(double[][] m, double[] v) {
+        return new double[]{ m[0][0]*v[0]+m[0][1]*v[1]+m[0][2]*v[2]+m[0][3], m[1][0]*v[0]+m[1][1]*v[1]+m[1][2]*v[2]+m[1][3], m[2][0]*v[0]+m[2][1]*v[1]+m[2][2]*v[2]+m[2][3] };
+    }
+    private static double[] linear(double[][] m, double[] v) {
+        return new double[]{ m[0][0]*v[0]+m[0][1]*v[1]+m[0][2]*v[2], m[1][0]*v[0]+m[1][1]*v[1]+m[1][2]*v[2], m[2][0]*v[0]+m[2][1]*v[1]+m[2][2]*v[2] };
+    }
+
     /** The holder's skin arrived or changed: the hand parts (variants 1/2) get a fresh copy of the held gun's colours. */
     void refreshItems(Player p, ItemStack held) {
         Active a = active.get(p.getUniqueId());
@@ -430,13 +527,18 @@ final class DisplayRig {
     void refreshAll() { for (Player p : plugin.getServer().getOnlinePlayers()) refresh(p); }
 
     /** The entity transformation that puts part i where the item renderer would draw it, in the display's own frame. */
-    private double[][] transformFor(ModelPoses mp, int i, float[] m, double[][] hand, double[][] offC, double rs) {
+    private double[][] transformFor(ModelPoses mp, int i, float[] m, double[][] hand, double[][] offC, double rs, double roll) {
         double[][] M = {{m[0], m[1], m[2], m[3]}, {m[4], m[5], m[6], m[7]}, {m[8], m[9], m[10], m[11]}, {0, 0, 0, 1}};
         double[] pv = mp.partPivot[i];
         double[] Pw = { M[0][0]*pv[0]+M[0][1]*pv[1]+M[0][2]*pv[2]+M[0][3], M[1][0]*pv[0]+M[1][1]*pv[1]+M[1][2]*pv[2]+M[1][3], M[2][0]*pv[0]+M[2][1]*pv[1]+M[2][2]*pv[2]+M[2][3] };
         double k = mp.partK[i];
         // gun(blocks) = Pw/16 + (M3/k) r, r = the item model centred at the entity origin
         double[][] g = {{M[0][0]/k, M[0][1]/k, M[0][2]/k, Pw[0]/16}, {M[1][0]/k, M[1][1]/k, M[1][2]/k, Pw[1]/16}, {M[2][0]/k, M[2][1]/k, M[2][2]/k, Pw[2]/16}, {0, 0, 0, 1}};
+        // the muzzle flash's random roll: about its own pivot, around the gun's barrel axis (model -Z / +Z)
+        if (roll != 0) {
+            double[][] rz = {{Math.cos(roll), -Math.sin(roll), 0, 0}, {Math.sin(roll), Math.cos(roll), 0, 0}, {0, 0, 1, 0}, {0, 0, 0, 1}};
+            g = mul(mul(mul(translate(Pw[0] / 16, Pw[1] / 16, Pw[2] / 16), rz), translate(-Pw[0] / 16, -Pw[1] / 16, -Pw[2] / 16)), g);
+        }
         double[][] view = mul(hand, g);                     // view space: +X right, +Y up, -Z forward
         // display.rig.scale: a uniform scale about the camera leaves the picture on screen exactly the same (perspective);
         // 1.0 since 0.36 (the shader, not a shrink, keeps the gun out of walls)
@@ -454,6 +556,10 @@ final class DisplayRig {
     /** Where the rig's origin (the passenger point) sits relative to the eyes, in the camera frame. */
     private double[][] eyeOffsetInCamera(double pitchDeg, boolean sneak) {
         double up = sneak ? plugin.getConfig().getDouble("display.rig.eye-offset-sneak", 0.23) : plugin.getConfig().getDouble("display.rig.eye-offset", 0.18);
+        return upInCamera(pitchDeg, up);
+    }
+    /** A world-up distance of the rig's origin above the camera, in the camera frame (what the parts are shifted down by). */
+    static double[][] upInCamera(double pitchDeg, double up) {
         // camera frame = rotationYXZ(180 - yaw, -pitch, 0) applied to (0,0,1)=forward; world up in that frame depends on pitch only
         double p = Math.toRadians(-pitchDeg);
         // rotate world (0, up, 0) into the camera frame: inverse of the X rotation by -pitch

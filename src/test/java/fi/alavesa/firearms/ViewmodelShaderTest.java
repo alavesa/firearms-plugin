@@ -109,6 +109,12 @@ class ViewmodelShaderTest {
         assertEquals(253, (CoreShaders.MARK_WORLD >>> 24));
         assertEquals(0xFFFFFF, CoreShaders.MARK_RIG & 0xFFFFFF, "white: the marker never tints the texture");
         assertTrue(CoreShaders.ITEM_VSH.contains("254.0 / 255.0") && CoreShaders.ITEM_VSH.contains("253.0 / 255.0"));
+        // 0.37: strict gating - no vertex is the rig without a marker; the hands carry theirs in the colour's low bits
+        assertFalse(CoreShaders.ITEM_VSH.contains("Color.a > 0.999 && length(Position) < FIREARMS_NEAR) rig = true"), "the 0.36 proximity rule is gone");
+        assertTrue(CoreShaders.ITEM_VSH.contains("firearms_hand_marked(Color)"));
+        assertTrue(CoreShaders.ITEM_VSH.contains("const int FIREARMS_HAND_R = " + CoreShaders.HAND_BITS_R + ";") && CoreShaders.ITEM_VSH.contains("const int FIREARMS_HAND_G = " + CoreShaders.HAND_BITS_G + ";") && CoreShaders.ITEM_VSH.contains("const int FIREARMS_HAND_B = " + CoreShaders.HAND_BITS_B + ";"), "the shader tests the same bits the plugin writes");
+        // the unmarked path is the vanilla projection, verbatim
+        assertTrue(CoreShaders.ITEM_VSH.contains("} else {\n        gl_Position = ProjMat * viewPos;"), "the unmarked path is the vanilla projection");
         assertFalse(CoreShaders.ITEM_VSH.contains("gl_VertexID"), "SPIR-V: gl_VertexIndex only");
         assertTrue(CoreShaders.LINES_VSH.contains("gl_VertexIndex"));
         assertEquals(2, CoreShaders.files(true, true).size());
@@ -117,6 +123,27 @@ class ViewmodelShaderTest {
         assertTrue(new String(CoreShaders.holdBlockFiles("minecraft:sculk_vein").get("assets/minecraft/blockstates/sculk_vein.json")).contains("firearms:block/nothing"));
         assertTrue(new String(CoreShaders.holdBlockFiles("sculk_vein").get("assets/minecraft/sounds.json")).contains("block.sculk_vein.hit"));
         assertEquals(0, CoreShaders.holdBlockFiles("stick").size());
+    }
+
+    @Test
+    void theHandMarkerIsInvisibleAndUnambiguous() {
+        java.util.Random rnd = new java.util.Random(7);
+        for (int i = 0; i < 2000; i++) {
+            int rgb = rnd.nextInt(1 << 24);
+            int m = CoreShaders.markHandColor(rgb);
+            assertTrue(CoreShaders.isHandMarked(m), Integer.toHexString(rgb));
+            for (int shift : new int[]{16, 8, 0}) assertTrue(Math.abs(((m >> shift) & 255) - ((rgb >> shift) & 255)) <= 7, "at most 7/255 off the skin colour");
+            // what the shader does: the colour as k/255 floats, back to ints by rounding
+            int r = (int) (((m >> 16) & 255) / 255.0f * 255.0f + 0.5f), g = (int) (((m >> 8) & 255) / 255.0f * 255.0f + 0.5f), b = (int) ((m & 255) / 255.0f * 255.0f + 0.5f);
+            assertTrue((r & 7) == CoreShaders.HAND_BITS_R && (g & 7) == CoreShaders.HAND_BITS_G && (b & 7) == CoreShaders.HAND_BITS_B);
+        }
+        assertFalse(CoreShaders.isHandMarked(0xFFFFFF), "white (untinted items, blocks, decals) is never a hand");
+        assertFalse(CoreShaders.isHandMarked(0x000000));
+        assertFalse(CoreShaders.isHandMarked(0xC58C5E), "the plain skin-tone fallback is only a hand once marked");
+        assertTrue(CoreShaders.isHandMarked(CoreShaders.markHandColor(0xC58C5E)));
+        int hits = 0;
+        for (int rgb = 0; rgb < (1 << 24); rgb += 977) if (CoreShaders.isHandMarked(rgb)) hits++;
+        assertTrue(hits < (1 << 24) / 977 / 400, "about 1 in 512 arbitrary colours carries the pattern by chance: " + hits);
     }
 
     /** Compiles both shaders with glslang the way the 26.3 client does (SPIR-V, every define set), when glslang is available. */

@@ -25,6 +25,7 @@ final class NmsDisplay {
     private static Method setInteractionWidth, setInteractionHeight;
     private static Method setTransformation, setInterpDuration, setInterpDelay, setBillboard, setViewRange, setItemStack, setItemTransform,
         getId, getEntityData, nonDefaultValues, packDirty, setPos, asNms, worldHandle, matrixSet;
+    private static Method setBrightnessOverride; private static Constructor<?> brightnessCtor;   // optional (the muzzle flash)
 
     static {
         try {
@@ -97,6 +98,11 @@ final class NmsDisplay {
             passengersCtor = Class.forName("net.minecraft.network.protocol.game.ClientboundSetPassengersPacket").getConstructor(entity);
             removeCtor = Class.forName("net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket").getConstructor(int[].class);
             asNms = Class.forName("org.bukkit.craftbukkit.inventory.CraftItemStack").getMethod("asNMSCopy", ItemStack.class);
+            try {
+                Class<?> brightness = Class.forName("net.minecraft.util.Brightness");
+                brightnessCtor = brightness.getConstructor(int.class, int.class);
+                setBrightnessOverride = display.getMethod("setBrightnessOverride", brightness);
+            } catch (Throwable t) { setBrightnessOverride = null; brightnessCtor = null; }
             ok = true; problem = "";
         } catch (Throwable t) {
             ok = false; problem = t.toString();
@@ -165,6 +171,13 @@ final class NmsDisplay {
     }
 
     static void item(Part p, ItemStack stack) throws Exception { setItemStack.invoke(p.entity, asNms.invoke(null, stack)); }
+    /** A fixed brightness for this part (block light, sky light 0..15): the muzzle flash is drawn full bright whatever the
+     *  room's light. False when this server's classes have no brightness override. */
+    static boolean brightness(Part p, int block, int sky) {
+        if (setBrightnessOverride == null || brightnessCtor == null) return false;
+        try { setBrightnessOverride.invoke(p.entity, brightnessCtor.newInstance(Math.max(0, Math.min(15, block)), Math.max(0, Math.min(15, sky)))); return true; }
+        catch (Exception e) { return false; }
+    }
     static void moveTo(Part p, double x, double y, double z) throws Exception { setPos.invoke(p.entity, x, y, z); }
 
     /** Spawn packet + full metadata for a fresh part. */

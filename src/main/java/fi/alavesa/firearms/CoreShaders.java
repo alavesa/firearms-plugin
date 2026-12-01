@@ -16,9 +16,12 @@ import java.util.Map;
  *     client folds bobbing into the projection matrix, from which the shader rebuilds the plain perspective - and (2)
  *     their depth compressed into the front {@code FIREARMS_DEPTH_SLICE} of the depth buffer: x, y and w untouched, so
  *     the picture is identical, but no wall, door or block can ever be drawn over the gun. The gun's own parts keep
- *     their depth order. Unmarked vertices nearer than {@code FIREARMS_NEAR} blocks are treated as rig too (the skin
- *     hands cannot carry the marker: their per-pixel tints are forced opaque by the client), vertices marked
- *     {@link #MARK_WORLD} (the gun in anyone else's hands) never are.</li>
+ *     their depth order. The skin hands cannot carry the alpha marker (their per-pixel tints are forced opaque by the
+ *     client), so since 0.37 they carry {@link #markHandColor the hand marker} in the low bits of every skin colour,
+ *     read within {@code FIREARMS_NEAR} blocks; an unmarked vertex is NEVER touched (0.36 treated every opaque vertex
+ *     within two blocks as the rig, which un-bobbed and depth-compressed blood puddles and ground items next to the
+ *     camera: they swayed with the walk and showed through walls). Vertices marked {@link #MARK_WORLD} (the gun in
+ *     anyone else's hands) are never compressed.</li>
  * <li>{@link #LINES_VSH} - {@code core/rendertype_lines.vsh}, only for {@code hold.mode: shell}: the block outline of
  *     the trigger envelope around the player would otherwise be drawn across the whole screen, so line vertices nearer
  *     than {@code FIREARMS_HIDE_LINES} blocks are clipped away.</li>
@@ -33,14 +36,35 @@ final class CoreShaders {
     static final int MARK_RIG = 0xFEFFFFFF;
     /** Tint alpha 253: a gun drawn in the world (another player's hands, the ground, an item frame): never compressed. */
     static final int MARK_WORLD = 0xFDFFFFFF;
+    /**
+     * The hand marker (0.37). The skin pixels of the rig's hands are tinted per pixel from {@code custom_model_data.colors},
+     * whose alpha the client forces opaque, so they cannot carry the alpha marker. Instead the plugin writes every skin
+     * colour with its three low bits per channel set to this pattern (R 101, G 010, B 101: at most 7/255 off the real skin
+     * colour, invisible) and the shader reads the pattern back from the vertex colour. Together with the 2-block proximity
+     * test that leaves a 1 in 512 chance for a tinted vanilla item held right next to the camera - and none at all for
+     * plain white vertices (blocks, item frames, decals, untinted items), which is what the 0.36 proximity rule alone
+     * caught: blood puddles and ground items within two blocks were depth-compressed and un-bobbed with the gun.
+     */
+    static final int HAND_BITS_R = 5, HAND_BITS_G = 2, HAND_BITS_B = 5;
+
+    /** A skin colour with the hand marker written into its low bits (see {@link #HAND_BITS_R}). */
+    static int markHandColor(int rgb) {
+        int r = ((rgb >> 16) & 0xF8) | HAND_BITS_R, g = ((rgb >> 8) & 0xF8) | HAND_BITS_G, b = (rgb & 0xF8) | HAND_BITS_B;
+        return (r << 16) | (g << 8) | b;
+    }
+    /** Does this colour carry the hand marker? (What the shader tests, bit for bit.) */
+    static boolean isHandMarked(int rgb) {
+        return ((rgb >> 16) & 7) == HAND_BITS_R && ((rgb >> 8) & 7) == HAND_BITS_G && (rgb & 7) == HAND_BITS_B;
+    }
 
     static final String ITEM_VSH = """
         #version 330
         #extension GL_ARB_separate_shader_objects : require
 
         // Firearms (viewmodel depth partition + view-bob removal for the first-person display rig). Vanilla 26.3 core/item.vsh
-        // with one change: vertices of the rig (tint alpha 254/255) get their clip-space depth compressed into the front slice
-        // of the depth buffer and the client's view bobbing removed; everything else is drawn exactly as vanilla draws it.
+        // with one change: vertices of the rig (tint alpha 254/255, or the hand marker in the colour's low bits) get their
+        // clip-space depth compressed into the front slice of the depth buffer and the client's view bobbing removed;
+        // everything else - blocks, decals, items on the ground, other players' guns - is drawn exactly as vanilla draws it.
 
         #include <minecraft:light.glsl>
         #include <minecraft:fog.glsl>
@@ -77,13 +101,27 @@ final class CoreShaders {
         #endif
 
         // --- Firearms -------------------------------------------------------------------------------------------------------
-        // FIREARMS_DEPTH_SLICE: share of the depth range the rig is squeezed into (front 5 %). FIREARMS_NEAR: unmarked vertices
-        // nearer than this (blocks) are treated as the rig too - the skin hands are tinted per pixel from the player's skin and
-        // cannot carry the alpha marker. Vertices marked 253/255 (the gun in another player's hands) are never compressed.
+        // FIREARMS_DEPTH_SLICE: share of the depth range the rig is squeezed into (front 5 %). A vertex is the rig ONLY when it
+        // carries a marker: tint alpha 254/255 (every rig part model's dye tint default), or - for the skin hands, whose
+        // per-pixel tints the client forces opaque - the hand pattern in the three low bits of each colour channel
+        // (R ..101, G ..010, B ..101), and then only within FIREARMS_NEAR blocks of the camera. Nothing else is ever touched:
+        // no distance rule, so blood decals, ground items and blocks next to the camera stay exactly where vanilla draws them.
+        // Vertices marked 253/255 (the gun in another player's hands) are never compressed either.
         const float FIREARMS_DEPTH_SLICE = 0.05;
         const float FIREARMS_NEAR = 2.0;
         const float FIREARMS_MARK_RIG = 254.0 / 255.0;
         const float FIREARMS_MARK_WORLD = 253.0 / 255.0;
+        const int FIREARMS_HAND_R = 5;
+        const int FIREARMS_HAND_G = 2;
+        const int FIREARMS_HAND_B = 5;
+
+        // The hand marker: the colour's low bits, read back exactly (the vertex colour is the tint int the plugin wrote, as
+        // k / 255 - rounding recovers k).
+        bool firearms_hand_marked(vec4 c) {
+            if (c.a < 0.999) return false;
+            ivec3 k = ivec3(c.rgb * 255.0 + 0.5);
+            return (k.r & 7) == FIREARMS_HAND_R && (k.g & 7) == FIREARMS_HAND_G && (k.b & 7) == FIREARMS_HAND_B;
+        }
 
         // The 26.3 client folds the view bobbing into the PROJECTION matrix (GameRenderer.renderLevel: bobHurt and bobView on a
         // pose stack, multiplied into the projection), so ProjMat = P0 * B with B = T(tx, ty, 0) * Rz(roll) * Rx(pitch) and P0
@@ -129,7 +167,8 @@ final class CoreShaders {
             vec4 viewPos = ModelViewMat * vec4(Position, 1.0);
             bool rig = abs(Color.a - FIREARMS_MARK_RIG) < 0.002;
             bool world = abs(Color.a - FIREARMS_MARK_WORLD) < 0.002;
-            if (!rig && !world && Color.a > 0.999 && length(Position) < FIREARMS_NEAR) rig = true;
+            bool hand = !rig && !world && length(Position) < FIREARMS_NEAR && firearms_hand_marked(Color);
+            if (hand) rig = true;
             if (rig) {
                 vec4 clip = firearms_unbobbed_projection(ProjMat) * viewPos;
                 float nearNdc = firearms_near_ndc(ProjMat);
@@ -143,7 +182,7 @@ final class CoreShaders {
             sphericalVertexDistance = fog_spherical_distance(Position);
             cylindricalVertexDistance = fog_cylindrical_distance(Position);
             #endif
-            vec4 color = (rig || world) ? vec4(Color.rgb, 1.0) : Color;
+            vec4 color = (rig || world) ? vec4(Color.rgb, 1.0) : Color;   // the marker alphas are not opacity
             vertexColor = minecraft_mix_light(Light0_Direction, Light1_Direction, Normal, color);
             #ifndef OIT_ALPHA_ONLY
             lightMapColor = sample_lightmap(Sampler2, UV2);

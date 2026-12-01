@@ -17,6 +17,7 @@ import org.bukkit.persistence.PersistentDataType;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -193,8 +194,9 @@ public final class Registry {
                 Map<String, String> names = new LinkedHashMap<>();
                 if (s.contains("skin-classic")) { skinClassic.put(model, pixels(s.getString("skin-classic", ""))); skinSlim.put(model, pixels(s.getString("skin-slim", ""))); }
                 if (s.getBoolean("display", false)) displayModels.add(model);
+                if (s.contains("casing-model")) casingFromModel.put(model, s.getString("casing-model"));
                 for (String clip : s.getKeys(false)) {
-                    if (clip.startsWith("skin-") || clip.equals("display")) continue;
+                    if (clip.startsWith("skin-") || clip.equals("display") || clip.equals("casing-model")) continue;
                     clips.put(clip, new int[]{ s.getInt(clip + ".frames", 0), Math.max(1, s.getInt(clip + ".frame-ticks", 1)) });
                     if (s.contains(clip + ".frame-at")) { List<Integer> at = s.getIntegerList(clip + ".frame-at"); int[] fa = new int[at.size()]; for (int i = 0; i < fa.length; i++) fa[i] = at.get(i); starts.put(clip, fa); }
                     if (s.contains(clip + ".ticks")) lengths.put(clip, s.getInt(clip + ".ticks"));
@@ -440,9 +442,15 @@ public final class Registry {
     /** Every clip key the pack baked for a model (fire, reload, reload_2, aim ...). */
     public List<String> clipKeys(String model) { Map<String, int[]> c = anims.get(model); return c == null ? List.of() : new ArrayList<>(c.keySet()); }
 
-    /** The casing model a gun ejects: models/<gunmodel>_casing.bbmodel if that file exists, else guns.yml casing:
-     *  (default "casing"), or null for "none". */
+    /** model -> the casing compiled out of the weapon .bbmodel itself ("<model>__casing", anim-index.yml casing-model), 0.37. */
+    private final Map<String, String> casingFromModel = new HashMap<>();
+
+    /** The casing model a gun ejects: the brass modelled inside the weapon .bbmodel (0.37, casings.from-model), else
+     *  models/<gunmodel>_casing.bbmodel if that file exists, else guns.yml casing: (default "casing"), or null for "none". */
     public String casingModel(GunType g) {
+        if (g.casing() != null && g.casing().equalsIgnoreCase("none")) return null;
+        String fromModel = casingFromModel.get(g.model());
+        if (fromModel != null && plugin.getConfig().getBoolean("casings.from-model", true)) return fromModel;
         File own = new File(new File(plugin.getDataFolder(), "models"), g.model() + "_casing.bbmodel");
         if (own.exists()) return g.model() + "_casing";
         String c = g.casing();
@@ -490,10 +498,18 @@ public final class Registry {
             colors = ArmSkin.colors(holder.getUniqueId(), leftArm(type));
         } else return false;
         if (colors == null) return false;
+        // 0.37: every skin colour carries the shader's hand marker in its low bits (CoreShaders.markHandColor) - the only
+        // way the pack's item shader can tell the rig's hands from a tinted item next to the camera (their alpha is forced
+        // opaque by the client, so the rig's alpha marker cannot be used); at most 7/255 off the real colour
+        if (plugin.getConfig().getBoolean("pack.viewmodel-shader", true)) {
+            List<org.bukkit.Color> marked = new ArrayList<>(colors.size());
+            for (org.bukkit.Color c : colors) marked.add(org.bukkit.Color.fromRGB(CoreShaders.markHandColor(c.asRGB())));
+            colors = marked;
+        }
         ItemMeta meta = gun.getItemMeta();
         if (meta == null) return false;
         NamespacedKey skinOf = new NamespacedKey(plugin, "skin_of");
-        String stamp = holder.getUniqueId() + ":" + (slim ? 1 : 0) + ":" + colors.size();
+        String stamp = holder.getUniqueId() + ":" + (slim ? 1 : 0) + ":" + colors.size() + (plugin.getConfig().getBoolean("pack.viewmodel-shader", true) ? ":m" : "");
         if (stamp.equals(meta.getPersistentDataContainer().get(skinOf, PersistentDataType.STRING))) return false;
         var cmd = meta.getCustomModelDataComponent();
         cmd.setColors(colors);

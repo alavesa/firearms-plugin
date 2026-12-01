@@ -68,8 +68,28 @@ public final class ModularBloodPuddleManager implements Listener {
     static final class Cell {
         final Key key; final double coord;     // coord = world coordinate of the surface along the face's normal axis
         final String style;                    // texture set of this puddle (blood.styles); neighbours join up only within one style
+        final Surface surface;                 // the supporting collision footprint the tile is fitted to (0.37)
         double volume; boolean drying; int born; UUID entity; String model;
-        Cell(Key key, double coord, int born, String style) { this.key = key; this.coord = coord; this.born = born; this.style = style; }
+        Cell(Key key, double coord, int born, String style, Surface surface) { this.key = key; this.coord = coord; this.born = born; this.style = style; this.surface = surface; }
+        /** A tile on a full 1x1 footprint joins its neighbours; a tile fitted to a post, a fence top or a trapdoor edge is a lone splatter. */
+        boolean full() { return surface == null || surface.full(); }
+    }
+
+    /**
+     * Where a face's surface really is on a block AND how much of the face it covers (0.37): {@code coord} is the
+     * block-relative coordinate along the face's normal axis (a bottom slab's top: 0.5), {@code u0..u1} / {@code v0..v1}
+     * the footprint of the supporting collision boxes in the face's tangent space (block-local, 0..1). A tile is scaled
+     * and shifted onto that footprint, so no part of the quad ever hangs over open air - the top of a fence post gets a
+     * 4 px tile, a trapdoor edge a 3 px strip, a full block the full 16 px tile.
+     */
+    record Surface(double coord, double u0, double u1, double v0, double v1) {
+        double su() { return Math.max(0, u1 - u0); }
+        double sv() { return Math.max(0, v1 - v0); }
+        double uc() { return (u0 + u1) / 2; }
+        double vc() { return (v0 + v1) / 2; }
+        boolean full() { return su() >= 0.995 && sv() >= 0.995; }
+        /** Big enough to be worth a tile at all (a 1 px sliver is not). */
+        boolean usable() { return su() >= 0.12 && sv() >= 0.12; }
     }
 
     /**
@@ -183,11 +203,11 @@ public final class ModularBloodPuddleManager implements Listener {
     boolean deposit(Block b, BlockFace face, Location hitPoint, double volume, Vector flow, int depth, String style) {
         World w = b.getWorld();
         double lx = clamp01(hitPoint.getX() - b.getX()), ly = clamp01(hitPoint.getY() - b.getY()), lz = clamp01(hitPoint.getZ() - b.getZ());
-        Double c = faceCoord(b, face, lx, ly, lz);
-        if (c == null) return false;
+        Surface sf = surface(b, face, lx, ly, lz);
+        if (sf == null || !sf.usable()) return false;
         Key key = new Key(w.getUID(), b.getX(), b.getY(), b.getZ(), face);
         Cell cell = cells.get(key);
-        if (cell == null) cell = create(w, key, coordWorld(b, face, c), style);
+        if (cell == null) cell = create(w, key, coordWorld(b, face, sf.coord()), style, sf);
         if (cell == null) return false;
         pour(cell, volume, flow, depth);
         return true;
@@ -236,16 +256,24 @@ public final class ModularBloodPuddleManager implements Listener {
         }
     }
 
-    private Cell create(World w, Key key, double coordWorld, String style) {
+    private Cell create(World w, Key key, double coordWorld, String style, Surface sf) {
         if (cells.size() >= cfgI("max-cells", 600)) { Key oldest = order.pollFirst(); if (oldest != null) remove(oldest, true); }
-        Cell cell = new Cell(key, coordWorld, plugin.getServer().getCurrentTick(), style);
+        boolean fit = plugin.getConfig().getBoolean("blood.footprint-fit", true) && sf != null;
+        Cell cell = new Cell(key, coordWorld, plugin.getServer().getCurrentTick(), style, fit ? sf : null);
         BlockFace face = key.face();
-        int[] n = normal(face);
-        Location at = new Location(w, key.x() + 0.5, key.y() + 0.5, key.z() + 0.5);
+        int[] n = normal(face), U = uAxis(face), V = vAxis(face);
+        // the tile sits at the centre of its supporting footprint (the face centre when the footprint is the whole face)
+        double uc = fit ? sf.uc() : 0.5, vc = fit ? sf.vc() : 0.5;
+        double[] local = {0.5, 0.5, 0.5};
+        local[axisOf(U)] = fromLocal(U, uc);
+        local[axisOf(V)] = fromLocal(V, vc);
+        Location at = new Location(w, key.x() + local[0], key.y() + local[1], key.z() + local[2]);
         int axis = axisOf(n);
         double lift = cfg("surface-offset", 0.002) * (n[axis] > 0 ? 1 : -1);
         if (axis == 0) at.setX(coordWorld + lift); else if (axis == 1) at.setY(coordWorld + lift); else at.setZ(coordWorld + lift);
         float sc = (float) cfg("tile-scale", 1.0);
+        // the quad is scaled onto the footprint: model X = U, model Y = V (frame()), so a 4 px post top gets a 4 px tile
+        float su = (float) (sc * (fit ? sf.su() : 1.0)), sv = (float) (sc * (fit ? sf.sv() : 1.0));
         Quaternionf q = frame(face);
         String model = modelName(style, false, 0);
         try {
@@ -255,7 +283,7 @@ public final class ModularBloodPuddleManager implements Listener {
                 disp.setPersistent(false);
                 disp.addScoreboardTag(TAG);
                 disp.setViewRange((float) cfg("view-range", 1.0));
-                disp.setTransformation(new Transformation(new Vector3f(), q, new Vector3f(sc, sc, sc), new Quaternionf()));
+                disp.setTransformation(new Transformation(new Vector3f(), q, new Vector3f(su, sv, sc), new Quaternionf()));
             });
             cell.entity = d.getUniqueId();
             cell.model = model;
@@ -297,16 +325,18 @@ public final class ModularBloodPuddleManager implements Listener {
     }
 
     /** 4-bit adjacency: 1 = +V, 2 = +U, 4 = -V, 8 = -U - over neighbours of the same texture set only (two puddles of
-     *  different blood do not blend their textures; they overlap at their rims instead). */
+     *  different blood do not blend their textures; they overlap at their rims instead), and only between tiles that
+     *  cover their whole face: a tile fitted to a partial footprint has no flush edge to continue into. */
     int mask(Cell cell) {
+        if (!cell.full()) return 0;
         int m = 0;
-        if (sameStyle(cell, neighbourCell(cell, 0, 1))) m |= 1;
-        if (sameStyle(cell, neighbourCell(cell, 1, 0))) m |= 2;
-        if (sameStyle(cell, neighbourCell(cell, 0, -1))) m |= 4;
-        if (sameStyle(cell, neighbourCell(cell, -1, 0))) m |= 8;
+        if (joins(cell, neighbourCell(cell, 0, 1))) m |= 1;
+        if (joins(cell, neighbourCell(cell, 1, 0))) m |= 2;
+        if (joins(cell, neighbourCell(cell, 0, -1))) m |= 4;
+        if (joins(cell, neighbourCell(cell, -1, 0))) m |= 8;
         return m;
     }
-    private static boolean sameStyle(Cell a, Cell b) { return b != null && java.util.Objects.equals(a.style, b.style); }
+    private static boolean joins(Cell a, Cell b) { return b != null && b.full() && java.util.Objects.equals(a.style, b.style); }
 
     /** The existing tile next to `cell` in its tangent space, on the same level or one block in/out along the normal
      *  (a slab beside a full block), if its surface is within blood.connect-step of this one. */
@@ -330,15 +360,21 @@ public final class ModularBloodPuddleManager implements Listener {
         BlockFace face = cell.key.face();
         int[] U = uAxis(face), V = vAxis(face), n = normal(face);
         int bx = cell.key.x() + du * U[0] + dv * V[0], by = cell.key.y() + du * U[1] + dv * V[1], bz = cell.key.z() + du * U[2] + dv * V[2];
+        // elevation continuity: the same level first, then one block in (a step down: slab, snow layer, stair tread,
+        // the floor below a ledge), then one block out (a step up). Only a real supporting surface within blood.connect-step
+        // of this tile's surface takes the spill; air, a liquid or an empty collision shape never gets a floating tile.
+        double step = cfg("connect-step", 0.5);
         for (int s : new int[]{0, -1, 1}) {
             int x = bx + s * n[0], y = by + s * n[1], z = bz + s * n[2];
             if (y < w.getMinHeight() || y >= w.getMaxHeight()) continue;
             Block b = w.getBlockAt(x, y, z);
-            Double c = faceCoord(b, face, 0.5, 0.5, 0.5);
-            if (c == null) continue;
+            Surface sf = surface(b, face, 0.5, 0.5, 0.5);
+            if (sf == null || !sf.usable()) continue;
+            double cw = coordWorld(b, face, sf.coord());
+            if (Math.abs(cw - cell.coord) > step + 1e-6) continue;   // a wall or a drop, not a slab edge: the blood does not run there
             Key k = new Key(w.getUID(), x, y, z, face);
             if (cells.containsKey(k)) return cells.get(k);
-            return create(w, k, coordWorld(b, face, c), cell.style);   // the spill keeps the puddle's own texture set
+            return create(w, k, cw, cell.style, sf);   // the spill keeps the puddle's own texture set
         }
         return null;
     }
@@ -353,8 +389,14 @@ public final class ModularBloodPuddleManager implements Listener {
      * collision shape (air, flowers, one snow layer), a liquid, or a face pressed against the next block.
      */
     static Double faceCoord(Block b, BlockFace face, double lx, double ly, double lz) {
+        Surface s = surface(b, face, lx, ly, lz);
+        return s == null ? null : s.coord();
+    }
+
+    /** As {@link #faceCoord}, with the footprint of the supporting boxes (see {@link Surface}). Null = nothing to lie on. */
+    static Surface surface(Block b, BlockFace face, double lx, double ly, double lz) {
         int[] n = normal(face);
-        if (n == null || b.isLiquid()) return null;
+        if (n == null || b.getType().isAir() || b.isLiquid() || b.getType() == Material.WATER || b.getType() == Material.LAVA || b.getType() == Material.BUBBLE_COLUMN) return null;
         Collection<BoundingBox> boxes;
         try { boxes = b.getCollisionShape().getBoundingBoxes(); } catch (Exception e) { return null; }
         if (boxes == null || boxes.isEmpty()) return null;
@@ -379,8 +421,34 @@ public final class ModularBloodPuddleManager implements Listener {
                 }
             } catch (Exception ignored) { }
         }
-        return coord;
+        return footprint(boxes, face, coord);
     }
+
+    /** The union footprint, in the face's tangent space (block-local 0..1), of the collision boxes whose face lies at
+     *  `coord` (a stair's two steps are two different surfaces: only the boxes at THIS level count). */
+    static Surface footprint(Collection<BoundingBox> boxes, BlockFace face, double coord) {
+        int[] n = normal(face), U = uAxis(face), V = vAxis(face);
+        int axis = axisOf(n);
+        boolean positive = n[axis] > 0;
+        double u0 = 1, u1 = 0, v0 = 1, v1 = 0;
+        for (BoundingBox box : boxes) {
+            double v = positive ? max(box, axis) : min(box, axis);
+            if (Math.abs(v - coord) > 1e-4) continue;
+            double[] ur = range(box, U), vr = range(box, V);
+            u0 = Math.min(u0, ur[0]); u1 = Math.max(u1, ur[1]);
+            v0 = Math.min(v0, vr[0]); v1 = Math.max(v1, vr[1]);
+        }
+        if (u1 <= u0 || v1 <= v0) return null;
+        return new Surface(coord, clamp01(u0), clamp01(u1), clamp01(v0), clamp01(v1));
+    }
+    /** A box's extent along a signed tangent axis, as block-local tangent coordinates (0..1, growing along the axis). */
+    private static double[] range(BoundingBox box, int[] axisVec) {
+        int a = axisOf(axisVec);
+        double lo = min(box, a), hi = max(box, a);
+        return axisVec[a] > 0 ? new double[]{lo, hi} : new double[]{1 - hi, 1 - lo};
+    }
+    /** Block-local coordinate on a signed tangent axis for a tangent value t (0..1). */
+    static double fromLocal(int[] axisVec, double t) { return axisVec[axisOf(axisVec)] > 0 ? t : 1 - t; }
 
     private static double coordWorld(Block b, BlockFace face, double coord) {
         int axis = axisOf(normal(face));

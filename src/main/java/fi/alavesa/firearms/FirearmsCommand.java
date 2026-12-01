@@ -141,6 +141,7 @@ public final class FirearmsCommand implements CommandExecutor, TabCompleter {
                     boolean dm = plugin.registry.displayMode(g.model());
                     sender.sendMessage(Component.text("3. " + g.id() + " (model " + g.model() + "): " + (dm ? "display mode" : "FRAME mode - baked into the pack, /viewmodel cannot move it; anim.mode: display + /firearms pack"), dm ? NamedTextColor.GREEN : NamedTextColor.RED));
                     sender.sendMessage(Component.text("4. rig showing for you: " + (plugin.rig().showing(pl) ? "YES, " + plugin.rig().partCount(pl) + " part(s) - if you still see no gun, your client has not applied the pack (see 5)" : "NO" + (dm && plugin.rig().has(g.model()) ? " (re-select the hotbar slot)" : "")), plugin.rig().showing(pl) ? NamedTextColor.GREEN : NamedTextColor.RED));
+if (plugin.rig().showing(pl)) sender.sendMessage(Component.text("   locators (0.37, from the .bbmodel, carried through the live pose): " + (plugin.rig().locatorNames(pl).isEmpty() ? "none - guns.yml muzzle:/eject: in use; add a Blockbench locator named barrel and one named shell_eject" : plugin.rig().locatorNames(pl)), NamedTextColor.GRAY));
                 }
                 Viewmodels.Setting vm = plugin.viewmodels().of(pl);
                 sender.sendMessage(Component.text("5. pack: " + plugin.packHost.status() + " | your URL " + plugin.packHost.urlFor(pl), NamedTextColor.GRAY));

@@ -40,6 +40,40 @@ class BloodPuddleTest {
     }
 
     @Test
+    void footprintFollowsTheSupportingBoxesOnly() {
+        // a fence: a 4 px post 1.5 blocks high + two arms 0.75..0.9375 high. The top at 1.5 is only the post.
+        java.util.List<org.bukkit.util.BoundingBox> fence = java.util.List.of(
+            new org.bukkit.util.BoundingBox(0.375, 0, 0.375, 0.625, 1.5, 0.625),
+            new org.bukkit.util.BoundingBox(0.4375, 0.75, 0, 0.5625, 0.9375, 0.375));
+        var top = ModularBloodPuddleManager.footprint(fence, BlockFace.UP, 1.5);
+        assertNotNull(top);
+        assertEquals(0.25, top.su(), 1e-9, "4 px wide"); assertEquals(0.25, top.sv(), 1e-9);
+        assertEquals(0.5, top.uc(), 1e-9); assertEquals(0.5, top.vc(), 1e-9);
+        assertFalse(top.full()); assertTrue(top.usable());
+        // a bottom slab: the whole face
+        var slab = ModularBloodPuddleManager.footprint(java.util.List.of(new org.bukkit.util.BoundingBox(0, 0, 0, 1, 0.5, 1)), BlockFace.UP, 0.5);
+        assertTrue(slab.full()); assertEquals(0.5, slab.coord(), 1e-12);
+        // a stair (bottom, facing north): the lower step is full width, the back half; its top at 0.5 is only that half
+        java.util.List<org.bukkit.util.BoundingBox> stair = java.util.List.of(
+            new org.bukkit.util.BoundingBox(0, 0, 0, 1, 0.5, 1), new org.bukkit.util.BoundingBox(0, 0.5, 0.5, 1, 1, 1));
+        var step = ModularBloodPuddleManager.footprint(stair, BlockFace.UP, 0.5);
+        assertEquals(1.0, step.su(), 1e-9, "full width");
+        assertEquals(1.0, step.sv(), 1e-9, "the 0.5-high box spans the whole block: the tread hidden under the riser is still that box's top");
+        var riser = ModularBloodPuddleManager.footprint(stair, BlockFace.UP, 1.0);
+        assertEquals(0.5, riser.sv(), 1e-9, "the upper step is half the depth");
+        // a floor tile's V axis is north (-Z): the upper step (z 0.5..1, south) sits at v 0..0.5
+        assertEquals(0.0, riser.v0(), 1e-9); assertEquals(0.5, riser.v1(), 1e-9);
+        // a wall face: EAST, U = -Z. A box at z 0..0.25 (north end) is at u 0.75..1
+        var wall = ModularBloodPuddleManager.footprint(java.util.List.of(new org.bukkit.util.BoundingBox(0, 0, 0, 1, 1, 0.25)), BlockFace.EAST, 1.0);
+        assertEquals(0.75, wall.u0(), 1e-9); assertEquals(1.0, wall.u1(), 1e-9);
+        // nothing at that level: null
+        assertNull(ModularBloodPuddleManager.footprint(fence, BlockFace.UP, 0.25));
+        // the tangent-to-local mapping used for placement
+        assertEquals(0.75, ModularBloodPuddleManager.fromLocal(new int[]{0, 0, -1}, 0.25), 1e-12, "negative axis: 1 - t");
+        assertEquals(0.25, ModularBloodPuddleManager.fromLocal(new int[]{1, 0, 0}, 0.25), 1e-12);
+    }
+
+    @Test
     void modelNamesCoverThe32Tiles() {
         assertEquals("blood/pool_5", ModularBloodPuddleManager.modelName(true, 5));
         assertEquals("blood/splat_0", ModularBloodPuddleManager.modelName(false, 0));

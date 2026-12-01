@@ -96,21 +96,38 @@ public final class Ballistics {
 
     // ------------------------------------------------------------------ firing
 
-    /** Fire one pellet from the shooter's eye along dir. */
+    /**
+     * Fire one pellet. `dir` is the aim with its spread. Since 0.37 the shot leaves the gun's BARREL: the barrel locator of
+     * the weapon .bbmodel carried through the rig's live transform (hip / sights, sway, cant, camera lead, the fire clip),
+     * or guns.yml muzzle: without one ({@link WeaponBallisticsOriginSolver}). The origin is guarded against walls - a barrel
+     * poking into a block is pulled back to the eye side of that block - and the ray converges onto the crosshair: it is
+     * aimed at the point the eye's aim ray reaches at hitscan range, so the shot lands where the player looks whatever
+     * the gun's pose (the barrel's own forward is used for the tracer and the flash, not for the hit).
+     * `ballistics.origin: eye` restores the 0.36 ray from the eye.
+     */
     public void fire(Player shooter, GunType gun, Vector dir, double dmgMult) {
         Location eye = shooter.getEyeLocation();
         dir = dir.clone().normalize();
-        Hit hit = trace(eye, dir, gun.hitscanRange(), shooter);
-        Location end = hit != null ? hit.point : eye.clone().add(dir.clone().multiply(gun.hitscanRange()));
-        // The RAY starts at the eye (so it lands exactly on the crosshair); the visible tracer and the flash
-        // start at the gun's muzzle in the hand (guns.yml muzzle: right,up,forward) and converge onto the ray.
-        Location muzzle = muzzle(plugin, shooter, gun, dir);
+        WeaponBallisticsOriginSolver.Origin barrel = plugin.origins() != null ? plugin.origins().barrel(shooter, gun) : null;
+        Location muzzle = barrel != null ? barrel.point() : muzzle(plugin, shooter, gun, dir);
+        boolean fromBarrel = barrel != null && !"eye".equalsIgnoreCase(plugin.getConfig().getString("ballistics.origin", "barrel"));
+        Location from = fromBarrel ? muzzle.clone() : eye;
+        Vector rayDir = dir;
+        if (fromBarrel) {
+            // converge: the eye's aim point at hitscan range (or the first thing the eye ray hits), seen from the barrel
+            Hit eyeHit = trace(eye, dir, gun.hitscanRange(), shooter);
+            Location target = eyeHit != null ? eyeHit.point : eye.clone().add(dir.clone().multiply(gun.hitscanRange()));
+            Vector v = target.toVector().subtract(from.toVector());
+            rayDir = v.lengthSquared() > 1e-6 ? v.normalize() : dir;
+        }
+        Hit hit = trace(from, rayDir, gun.hitscanRange(), shooter);
+        Location end = hit != null ? hit.point : from.clone().add(rayDir.clone().multiply(gun.hitscanRange()));
         tracer(muzzle, end);
         flash(shooter, muzzle);
         if (hit != null) { resolve(hit, shooter, gun, hit.dist, dmgMult); return; }
         if (gun.range() <= gun.hitscanRange()) return;
         // Projectile phase: continue from the end of the hitscan as a slowing, dropping ray bullet.
-        bullets.add(new Bullet(shooter, gun, end.clone(), dir.clone().multiply(Math.max(0.5, gun.speed())), dmgMult));
+        bullets.add(new Bullet(shooter, gun, end.clone(), rayDir.clone().multiply(Math.max(0.5, gun.speed())), dmgMult));
     }
 
     /** Every tick: step the live projectiles. */
@@ -191,10 +208,23 @@ public final class Ballistics {
             if (target instanceof Player victim && !victim.isDead() && plugin.hitAnimations() != null) plugin.hitAnimations().play(victim, zone, hit.point);
         } else if (hit.block != null) {
             World w = hit.block.getWorld();
+            if (isLiquid(hit.block)) {
+                // a bullet into water / lava: a splash, never a bullet hole (0.37) - a fluid has no surface to hold one
+                w.spawnParticle(Particle.SPLASH, hit.point, 12, 0.12, 0.05, 0.12, 0.1);
+                w.spawnParticle(Particle.BUBBLE, hit.point, 4, 0.08, 0.02, 0.08, 0.02);
+                w.playSound(hit.point, "minecraft:entity.generic.splash", 0.45f, 1.6f);
+                return;
+            }
             w.spawnParticle(Particle.BLOCK, hit.point, 6, 0.05, 0.05, 0.05, 0.02, hit.block.getBlockData());
             w.playSound(hit.point, "minecraft:block.stone.hit", 0.5f, 1.2f);
-            crater(hit.block, hit.point, hit.face);
+            crater(hit.block, hit.point, hit.face, hit.dir);
         }
+    }
+
+    /** Water, lava, a bubble column, or a fluid state the block reports (waterlogged blocks count as solid: they have a shape). */
+    static boolean isLiquid(Block b) {
+        Material m = b.getType();
+        return b.isLiquid() || m == Material.WATER || m == Material.LAVA || m == Material.BUBBLE_COLUMN;
     }
 
     /** Damage a player WITHOUT the red hurt flash / hurt animation: absorption and health are lowered directly.
@@ -277,6 +307,7 @@ public final class Ballistics {
                 h.block = b; h.face = blk.getHitBlockFace();
                 h.point = blk.getHitPosition().toLocation(w);
                 h.dist = used + bd;
+                h.dir = dir.clone();
                 return h;
             }
             // Pass-through: step through this block to its far side.
@@ -291,6 +322,7 @@ public final class Ballistics {
                 h.block = b; h.face = blk.getHitBlockFace();
                 h.point = blk.getHitPosition().toLocation(w);
                 h.dist = used + bd;
+                h.dir = dir.clone();
                 return h;
             }
             if (!ignore.contains(type)) penetrations++;    // a real wall layer passed (barriers etc. don't count)
@@ -416,8 +448,29 @@ public final class Ballistics {
 
     // ------------------------------------------------------------------ craters
 
-    private void crater(Block block, Location point, BlockFace face) {
-        if (!plugin.getConfig().getBoolean("craters.enabled", true) || face == null) return;
+    /**
+     * A bullet hole. The surface is resolved again with {@link FluidCollisionMode#NEVER} from just before the impact
+     * point along the bullet (0.37): whatever the hitscan saw, the hole goes on the first SOLID face there, and never
+     * on a fluid. A face under water (the block in front of it is liquid or the hole would sit inside a waterlogged
+     * block) gets no hole either unless craters.underwater is true.
+     */
+    private void crater(Block block, Location point, BlockFace face, Vector dir) {
+        if (!plugin.getConfig().getBoolean("craters.enabled", true) || face == null || block == null) return;
+        if (isLiquid(block)) return;
+        World w = block.getWorld();
+        if (dir != null && dir.lengthSquared() > 1e-6) {
+            Vector d = dir.clone().normalize();
+            Location from = point.clone().subtract(d.clone().multiply(0.15));
+            RayTraceResult solid = w.rayTraceBlocks(from, d, 0.45, FluidCollisionMode.NEVER, true);
+            if (solid == null || solid.getHitBlock() == null || solid.getHitBlockFace() == null || isLiquid(solid.getHitBlock())) return;
+            block = solid.getHitBlock(); face = solid.getHitBlockFace(); point = solid.getHitPosition().toLocation(w);
+        }
+        if (!plugin.getConfig().getBoolean("craters.underwater", false)) {
+            Block inFront = block.getRelative(face);
+            boolean wet = isLiquid(inFront) || (inFront.getBlockData() instanceof org.bukkit.block.data.Waterlogged wl && wl.isWaterlogged())
+                || (block.getBlockData() instanceof org.bukkit.block.data.Waterlogged bw && bw.isWaterlogged());
+            if (wet) return;
+        }
         decal(block, point, face, plugin.getConfig().getString("craters.model", "crater"), (float) plugin.getConfig().getDouble("craters.size", 0.35), plugin.getConfig().getDouble("craters.seconds", 90));
     }
 

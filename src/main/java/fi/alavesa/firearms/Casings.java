@@ -30,6 +30,12 @@ public final class Casings {
 
     public Casings(FirearmsPlugin plugin, Registry registry) { this.plugin = plugin; this.registry = registry; }
 
+    /**
+     * One shell out of the ejection port. Since 0.37 the port is the weapon .bbmodel's {@code shell_eject} locator carried
+     * through the rig's live pose ({@link WeaponBallisticsOriginSolver#shellEject}) and the shell is thrown along the
+     * locator's right-upward normal; guns.yml {@code eject:} (right, up, forward from the eye) stands in without one.
+     * The casing model is the brass compiled out of the weapon .bbmodel when it has some ({@link Registry#casingModel}).
+     */
     public void eject(Player p, GunType gun, Vector dir) {
         if (!plugin.getConfig().getBoolean("casings.enabled", true)) return;
         var r = ThreadLocalRandom.current();
@@ -39,14 +45,25 @@ public final class Casings {
         if (right.lengthSquared() < 1e-6) right = new Vector(1, 0, 0);
         right.normalize();
         Vector up = right.clone().crossProduct(fwd).normalize();
-        double[] e = gun.eject() == null ? new double[]{0.25, -0.15, 0.4} : gun.eject();
-        Location at = eye.clone().add(right.clone().multiply(e[0])).add(up.clone().multiply(e[1])).add(fwd.clone().multiply(e[2]));
-        if (!at.getBlock().getType().isAir()) at = eye.clone();
-        // random ejection: mostly to the right, a bit up and back, with scatter
-        Vector vel = right.clone().multiply(0.10 + r.nextDouble() * 0.08)
-            .add(up.clone().multiply(0.12 + r.nextDouble() * 0.08))
-            .add(fwd.clone().multiply(-0.04 + r.nextDouble() * 0.06))
-            .add(new Vector((r.nextDouble() - 0.5) * 0.04, 0, (r.nextDouble() - 0.5) * 0.04));
+        WeaponBallisticsOriginSolver.Origin port = plugin.origins() != null ? plugin.origins().shellEject(p, gun) : null;
+        Location at;
+        Vector vel;
+        if (port != null) {
+            at = port.point();
+            // along the port's own normal, with the scatter real brass has
+            Vector n = port.direction().clone().normalize();
+            double speed = plugin.getConfig().getDouble("casings.speed", 0.16) * (0.85 + r.nextDouble() * 0.3);
+            vel = n.multiply(speed).add(new Vector((r.nextDouble() - 0.5) * 0.04, r.nextDouble() * 0.02, (r.nextDouble() - 0.5) * 0.04));
+        } else {
+            double[] e = gun.eject() == null ? new double[]{0.25, -0.15, 0.4} : gun.eject();
+            at = eye.clone().add(right.clone().multiply(e[0])).add(up.clone().multiply(e[1])).add(fwd.clone().multiply(e[2]));
+            if (!at.getBlock().getType().isAir()) at = eye.clone();
+            // random ejection: mostly to the right, a bit up and back, with scatter
+            vel = right.clone().multiply(0.10 + r.nextDouble() * 0.08)
+                .add(up.clone().multiply(0.12 + r.nextDouble() * 0.08))
+                .add(fwd.clone().multiply(-0.04 + r.nextDouble() * 0.06))
+                .add(new Vector((r.nextDouble() - 0.5) * 0.04, 0, (r.nextDouble() - 0.5) * 0.04));
+        }
         float scale = (float) plugin.getConfig().getDouble("casings.scale", 0.35);
         Shell s = new Shell();
         s.pos = at; s.vel = vel;

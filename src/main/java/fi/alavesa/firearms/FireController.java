@@ -211,7 +211,8 @@ public final class FireController implements Listener {
         return item.getItemMeta().getPersistentDataContainer().getOrDefault(capKey, PersistentDataType.INTEGER, gun.magazine());
     }
 
-    /** Aim direction with the gun's spread: tighter when sneaking, looser moving / sprinting / airborne. */
+    /** Aim direction with the gun's spread: tighter when sneaking, looser moving / sprinting / airborne, and wider for a
+     *  moment after the camera was swung hard (0.37: the animator's rotational instability, accuracy.flick-penalty). */
     private Vector spread(Player p, GunType gun) {
         double deg = isAiming(p) ? gun.aimAccuracy() : gun.accuracy();
         Vector v = p.getVelocity();
@@ -219,6 +220,10 @@ public final class FireController implements Listener {
         if (p.isSprinting()) deg += plugin.getConfig().getDouble("accuracy.sprint-penalty", 2.5);
         else if (moving) deg += plugin.getConfig().getDouble("accuracy.moving-penalty", 1.0);
         if (!p.isOnGround()) deg += plugin.getConfig().getDouble("accuracy.air-penalty", 2.0);
+        if (plugin.animator() != null) {
+            double inst = plugin.animator().instability(p);
+            if (inst > plugin.getConfig().getDouble("accuracy.flick-threshold", 0.05)) deg += inst * plugin.getConfig().getDouble("accuracy.flick-penalty", 4.0);
+        }
         Vector dir = p.getEyeLocation().getDirection();
         if (deg <= 0) return dir;
         var r = ThreadLocalRandom.current();
@@ -277,6 +282,7 @@ public final class FireController implements Listener {
             if (p == null || !p.isOnline()) { it.remove(); continue; }
             if (Math.abs(yaw) > 1e-4 || Math.abs(pitch) > 1e-4) {
                 if (!NmsRecoil.sendRotation(p, (float) yaw, (float) pitch)) p.setRotation(p.getLocation().getYaw() + (float) yaw, p.getLocation().getPitch() + (float) pitch);
+                if (plugin.animator() != null) plugin.animator().recoilSent(e.getKey(), yaw, pitch);   // not the player's own turn: no lead, no flick penalty
             } else {
                 boolean empty = true;
                 for (double[] d : q) if (d[0] != 0 || d[1] != 0) { empty = false; break; }
