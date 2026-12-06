@@ -33,6 +33,21 @@ public final class FirearmsPlugin extends JavaPlugin {
     WeaponBallisticsOriginSolver origins;
     Viewmodels viewmodels;
     Flash flash;
+    Shields shields;
+    Flashlights flashlights;
+    Acoustics acoustics;
+    BallisticArmorAndHelmetManager armor;
+    AttachmentMenu attachmentMenu;
+    /** 0.38: the attachment menu (a 26.3 dialog). */
+    public AttachmentMenu attachmentMenu() { return attachmentMenu; }
+    /** 0.38: vests and helmets (SCP:CB style: block, wear down, break). */
+    public BallisticArmorAndHelmetManager armor() { return armor; }
+    /** 0.38: shields - raise / lean state, blocking, the rig's shield overlay. */
+    public Shields shields() { return shields; }
+    /** 0.38: flashlights (guns.yml kind: flashlight) - the smoothed beam of client-side light, the lamp parts, the post effect. */
+    public Flashlights flashlights() { return flashlights; }
+    /** 0.38: indoors / outdoors - which variant of a gun sound plays. */
+    public Acoustics acoustics() { return acoustics; }
     /** Where shots and casings leave the gun: the .bbmodel's barrel / shell_eject locators through the live rig (0.37). */
     public WeaponBallisticsOriginSolver origins() { return origins; }
     public Viewmodels viewmodels() { return viewmodels; }
@@ -94,6 +109,12 @@ public final class FirearmsPlugin extends JavaPlugin {
             saveConfig();
             getLogger().info("0.37: strict viewmodel marker, camera-lead sway, .bbmodel locators - run /firearms pack to rebuild the pack (item shader, casing models, poses.bin locators).");
         }
+        // 0.38: shields, flashlights, helmets, SCP:CB vests (no health bonus any more), reverb sounds, the rig watchdog
+        if (!getConfig().getBoolean("rig-038", false)) {
+            getConfig().set("rig-038", true);
+            saveConfig();
+            getLogger().info("0.38: shields (shields.yml), flashlights (guns.yml kind: flashlight), helmets, SCP:CB vests, indoor reverb - run /firearms pack to rebuild the pack (shield / helmet models, reverb sounds, flashlight post effect).");
+        }
         registry = new Registry(this);
         registry.load();
         flash = new Flash(this);
@@ -104,7 +125,19 @@ public final class FirearmsPlugin extends JavaPlugin {
         animator = new ComposableWeaponAnimator(this);
         rig = new DisplayRig(this, registry);
         rig.load();
+        getServer().getPluginManager().registerEvents(rig.listener(), this);   // 0.38: the rig watchdog (respawn / world change / teleport / mount)
         origins = new WeaponBallisticsOriginSolver(this);
+        shields = new Shields(this, registry);
+        getServer().getPluginManager().registerEvents(shields, this);
+        getServer().getScheduler().runTaskTimer(this, shields::tick, 1L, 1L);
+        acoustics = new Acoustics(this, registry);
+        armor = new BallisticArmorAndHelmetManager(this, registry);
+        getServer().getPluginManager().registerEvents(armor, this);
+        attachmentMenu = new AttachmentMenu(this, registry);
+        getServer().getPluginManager().registerEvents(attachmentMenu, this);
+        if (getServer().getPluginManager().getPlugin("NxGUI") != null) getLogger().info("NxGUI found: the attachment menu (/firearms attachments) uses the server's own dialogs; an NxGUI front end needs its API.");
+        flashlights = new Flashlights(this, registry);
+        getServer().getScheduler().runTaskTimer(this, flashlights::tick, 1L, 1L);
         blood = new ModularBloodPuddleManager(this, registry);
         blood.start();
         controller = new FireController(this, registry, ballistics, casings);
@@ -175,6 +208,8 @@ public final class FirearmsPlugin extends JavaPlugin {
     @Override
     public void onDisable() {
         if (rig != null) for (org.bukkit.entity.Player p : getServer().getOnlinePlayers()) rig.hide(p);
+        if (shields != null) shields.clearAll();
+        if (flashlights != null) flashlights.clearAll();
         if (flash != null) flash.clearAll();
         if (blood != null) blood.clearAll();
         if (animator != null) animator.clearAll();

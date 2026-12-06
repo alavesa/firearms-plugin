@@ -178,7 +178,27 @@ final class NmsDisplay {
         try { setBrightnessOverride.invoke(p.entity, brightnessCtor.newInstance(Math.max(0, Math.min(15, block)), Math.max(0, Math.min(15, sky)))); return true; }
         catch (Exception e) { return false; }
     }
+    /** Back to the light of the block the part is in (the lens of a flashlight that was switched off). */
+    static boolean brightnessOff(Part p) {
+        if (setBrightnessOverride == null) return false;
+        try { setBrightnessOverride.invoke(p.entity, new Object[]{null}); return true; } catch (Exception e) { return false; }
+    }
     static void moveTo(Part p, double x, double y, double z) throws Exception { setPos.invoke(p.entity, x, y, z); }
+
+    /** The spawn packet and the full metadata of a part, for a bundle (the same packets {@link #spawn} sends). */
+    static List<Object> spawnPackets(Part p) throws Exception {
+        List<Object> out = new ArrayList<>();
+        out.add(addEntityCtor.newInstance(p.id, getUuid.invoke(p.entity), getX.invoke(p.entity), getY.invoke(p.entity), getZ.invoke(p.entity), 0f, 0f, getType.invoke(p.entity), 0, vec3Zero, 0.0));
+        Object data = getEntityData.invoke(p.entity);
+        List<?> values = (List<?>) nonDefaultValues.invoke(data);
+        if (values != null && !values.isEmpty()) out.add(setDataCtor.newInstance(p.id, values));
+        packDirty.invoke(data);
+        return out;
+    }
+    /** The riding packet: the viewer as the vehicle of `parts`. */
+    static Object ridePacket(Player viewer, List<Part> parts) throws Exception { return PassengersPacket.make(NmsRecoil.getHandle(viewer), parts); }
+    /** The riding packet: a client-side part (the spacer) as the vehicle of `parts`. */
+    static Object ridePacket(Part vehicle, List<Part> parts) throws Exception { return PassengersPacket.make(vehicle.entity, parts); }
 
     /** Spawn packet + full metadata for a fresh part. */
     static void spawn(Player viewer, Part p) throws Exception {

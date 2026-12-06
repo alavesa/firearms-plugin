@@ -82,3 +82,21 @@ are used for that model automatically.
 3. In game: `/playsound firearms:<id> master @s` plays a packed sound directly. If that is silent, the pack did not
    load on your client (or the file is not Ogg Vorbis); if it plays but the animation is silent, the keyframe was
    not matched (step 1).
+
+## 6. Indoors and outdoors: the reverb variant (0.38)
+
+Every shot is played either plain or as its **reverb variant**, depending on where the shooter stands. A fan of short rays
+from the shooter's head (straight up, four at 45 degrees up, eight level; `acoustics.probe-range` blocks) measures how much
+of the surroundings is wall and ceiling; at `acoustics.indoor-threshold` and above the shot is "indoors".
+
+Indoors the plugin plays `<sound>_reverb` when the pack has it:
+
+- drop your own `<name>_reverb.ogg` next to the original (`models/sounds/m4_shot_reverb.ogg` for `m4_shot.ogg`), or
+- let `/firearms pack` render one: for every `.ogg` under `models/` without a `_reverb` sibling it runs **ffmpeg** (on the
+  server's PATH, or `acoustics.ffmpeg`) with `acoustics.reverb-filter` (early reflections and a short tail, top rolled off),
+  caches the result in `plugins/Firearms/cache/reverb/` and packs it as `firearms:<name>_reverb`. Without ffmpeg the pack
+  report says so and nothing else changes.
+
+A vanilla sound id (`minecraft:...`) has no variant: indoors it gets one or two quiet, slightly lower echoes a few ticks
+later (`acoustics.fallback-echo`). Attachments with a `sound-suffix` (a suppressor: `_suppressed`) pick `<sound>_suppressed`
+first, and that in turn gets its own `_reverb` indoors when the pack has one.

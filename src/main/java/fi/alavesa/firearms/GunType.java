@@ -46,8 +46,11 @@ public record GunType(
     String fireDetect,      // how a held trigger is detected: "hold" (the barrier-free mining-stream trigger, the default; "barrier" = the same) or "rhythm" (tap cadence only)
     double shake,           // camera shake per shot: random extra yaw/pitch jitter in degrees over the recoil ticks, returning to centre
     org.bukkit.configuration.ConfigurationSection aimPose,  // guns.yml aim-pose: the fixed aim-state transform A of the display rig (offset/rotation/scale in view space)
-    org.bukkit.configuration.ConfigurationSection sway      // guns.yml sway: per-gun sway / crouch cant / sprint carry / aim-transition overrides (ComposableWeaponAnimator); null = config.yml sway:
+    org.bukkit.configuration.ConfigurationSection sway,     // guns.yml sway: per-gun sway / sprint carry / aim-transition overrides (ComposableWeaponAnimator); null = config.yml sway:
+    String kind,            // 0.38: "gun" (default) or "flashlight" (left-click switches the light; no shots, no magazine)
+    org.bukkit.configuration.ConfigurationSection light     // 0.38: guns.yml light: per-flashlight beam settings (level, range, smoothing-ticks ...); null = config.yml flashlight:
 ) {
+    public boolean isFlashlight() { return "flashlight".equalsIgnoreCase(kind); }
     public boolean rhythm() { return "rhythm".equalsIgnoreCase(fireDetect); }
     public long shotIntervalMs() { return fireRate <= 0 ? 1000 : Math.round(1000.0 / fireRate); }
     public boolean usesMag() { return magId != null && !magId.isEmpty() && !magId.equalsIgnoreCase("none"); }

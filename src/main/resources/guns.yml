@@ -64,7 +64,23 @@
 #                 envelope reads a held button; config hold:) | rhythm (no envelope; two taps within config
 #                 hold.rhythm-window-ticks = held, keeps firing while taps keep coming) - EXPERIMENTAL. "barrier" = hold.
 #  shake          camera shake per shot in degrees: random yaw/pitch jitter over the recoil ticks that lands back on centre
+#  kind           (0.38) flashlight = this is a FLASHLIGHT: drawn and swayed like a gun from its own .bbmodel, left-click
+#                 switches the light, no shots / magazine. light: { level, range, smoothing-ticks, spill, post-effect ... }
+#                 overrides config.yml flashlight: for this one. A bone named `beam` / `light_cone` in the model is the beam
+#                 cone (shown only while on, full bright), `lens` / `bulb` lights up while on; clips named walk / run / idle
+#                 loop while moving / standing (any gun may have those too).
 guns:
+  flashlight:
+    name: "&fFlashlight"
+    model: flashlight
+    kind: flashlight
+    weight: 0.4
+    sound: ""                # the click; "" = config flashlight.sound
+    equip-seconds: 0.4
+    light:
+      level: 15
+      range: 24
+      smoothing-ticks: 3
   pistol:
     name: "&fPistol"
     model: pistol

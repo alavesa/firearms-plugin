@@ -1,0 +1,66 @@
+# Weapon attachments (0.38). Four slots: barrel, grip, sight, stock.
+#
+# The WEAPON .bbmodel says where each slot sits: a Blockbench locator (or an empty group) named locator_barrel,
+# locator_grip, locator_sight, locator_stock (also mount_sight, sight_mount, rail_sight, attach_stock ...) on the bone that
+# carries it - the attachment then follows that bone through every animation, the sway and the sights.
+# The ATTACHMENT .bbmodel (models/attachments/<model>.bbmodel) has a locator named `attach` (or snap_point / mount) at its
+# own connection point, pointing the way the weapon's mount points (-Z forward, like a gun): the two frames are laid on
+# top of each other. A barrel attachment may also carry a `barrel` / `muzzle` locator at its tip: shots, tracers and
+# the flash light then leave from there.
+#
+#  model     models/attachments/<x>.bbmodel = "attachments/<x>"
+#  slot      barrel | grip | sight | stock
+#  fits      gun ids, or ["*"] for every gun with that mount
+#  stats     multiplicative deltas (-0.25 = 25 % less): recoil, h-recoil, spread, sway, volume; pitch (added to the shot
+#            pitch); aim-ticks (added to the sights transition, negative = faster); flash: false (no flash light);
+#            sound-suffix: _suppressed (plays <shot sound>_suppressed when the pack has such an .ogg)
+# In game: /firearms attachments with the gun in hand opens the menu; /firearms give suppressor
+attachments:
+  suppressor:
+    name: "&fSuppressor"
+    model: attachments/suppressor
+    slot: barrel
+    fits: ["*"]
+    stats: { recoil: -0.15, h-recoil: -0.1, volume: -0.65, pitch: 0.2, flash: false, sound-suffix: _suppressed }
+  compensator:
+    name: "&fCompensator"
+    model: attachments/compensator
+    slot: barrel
+    fits: ["*"]
+    stats: { recoil: -0.1, h-recoil: -0.35, volume: 0.1 }
+  vertical_grip:
+    name: "&fVertical Grip"
+    model: attachments/vertical_grip
+    slot: grip
+    fits: ["*"]
+    stats: { recoil: -0.2, sway: -0.25, aim-ticks: 1 }
+  angled_grip:
+    name: "&fAngled Grip"
+    model: attachments/angled_grip
+    slot: grip
+    fits: ["*"]
+    stats: { h-recoil: -0.15, aim-ticks: -1 }
+  red_dot:
+    name: "&fRed Dot Sight"
+    model: attachments/red_dot
+    slot: sight
+    fits: ["*"]
+    stats: { aim-ticks: -1, spread: -0.05 }
+  holo:
+    name: "&fHolographic Sight"
+    model: attachments/holo
+    slot: sight
+    fits: ["*"]
+    stats: { aim-ticks: -1, spread: -0.08, sway: -0.1 }
+  tactical_stock:
+    name: "&fTactical Stock"
+    model: attachments/tactical_stock
+    slot: stock
+    fits: ["*"]
+    stats: { recoil: -0.2, sway: -0.15 }
+  heavy_stock:
+    name: "&fPrecision Stock"
+    model: attachments/heavy_stock
+    slot: stock
+    fits: ["*"]
+    stats: { recoil: -0.35, sway: -0.3, aim-ticks: 2 }

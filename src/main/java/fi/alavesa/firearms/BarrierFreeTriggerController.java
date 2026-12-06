@@ -193,7 +193,7 @@ public final class BarrierFreeTriggerController implements Listener {
             UUID id = p.getUniqueId();
             ItemStack held = p.getInventory().getItemInMainHand();
             GunType gun = registry.gunOf(held);
-            boolean auto = gun != null && registry.isAuto(held, gun) && !gun.rhythm() && mode != Mode.OFF && !p.isDead() && p.isValid();
+            boolean auto = gun != null && !gun.isFlashlight() && registry.isAuto(held, gun) && !gun.rhythm() && mode != Mode.OFF && !p.isDead() && p.isValid();
             Map<Location, BlockData> want = new HashMap<>();
             int linger;
             if (auto && mode == Mode.SHELL) { shell(want, p); linger = 0; lastDir.remove(id); }
@@ -343,7 +343,7 @@ public final class BarrierFreeTriggerController implements Listener {
             ItemStack held = p.getInventory().getItemInMainHand();
             GunType gun = registry.gunOf(held);
             boolean holding = gun != null;
-            boolean auto = holding && registry.isAuto(held, gun) && !gun.rhythm();
+            boolean auto = holding && !gun.isFlashlight() && registry.isAuto(held, gun) && !gun.rhythm();
             modifier(p.getAttribute(Attribute.BLOCK_INTERACTION_RANGE), reachKey, auto && mode == Mode.AHEAD && reachBonus != 0 ? reachBonus : 0, AttributeModifier.Operation.ADD_NUMBER);
             double weight = holding ? -Math.min(0.9, gun.weight() * perKg) : 0;
             modifier(p.getAttribute(Attribute.MOVEMENT_SPEED), weightKey, weight, AttributeModifier.Operation.ADD_SCALAR);
@@ -391,6 +391,11 @@ public final class BarrierFreeTriggerController implements Listener {
     }
 
     /** Cells shown to this player right now (diagnostics). */
+    /** Is this block one of the client-side envelope cells of any player right now? (The flashlight never lights those.) */
+    public boolean isEnvelopeCell(Location at) {
+        for (Map<Location, Integer> m : cells.values()) if (m.containsKey(at)) return true;
+        return false;
+    }
     public int cellCount(Player p) { Map<Location, Integer> m = cells.get(p.getUniqueId()); return m == null ? 0 : m.size(); }
 
     /** Restore every client-side cell and drop the attributes (disable / reload). */

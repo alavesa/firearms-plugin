@@ -31,6 +31,9 @@ public final class FirearmsCommand implements CommandExecutor, TabCompleter {
                 sender.sendMessage(Component.text("Ammo: " + String.join(", ", plugin.registry.ammoIds()), NamedTextColor.GRAY));
                 sender.sendMessage(Component.text("Vests: " + String.join(", ", plugin.registry.vestIds()), NamedTextColor.AQUA));
                 sender.sendMessage(Component.text("Grenades: " + String.join(", ", plugin.registry.grenadeIds()), NamedTextColor.RED));
+                sender.sendMessage(Component.text("Shields: " + String.join(", ", plugin.registry.shieldIds()), NamedTextColor.BLUE));
+                sender.sendMessage(Component.text("Helmets: " + String.join(", ", plugin.registry.helmetIds()), NamedTextColor.DARK_AQUA));
+                sender.sendMessage(Component.text("Attachments: " + String.join(", ", plugin.registry.attachmentIds()), NamedTextColor.LIGHT_PURPLE));
                 return true;
             }
             case "give" -> {
@@ -47,7 +50,13 @@ public final class FirearmsCommand implements CommandExecutor, TabCompleter {
                 AmmoType a = plugin.registry.ammo(id);
                 ArmorType v = plugin.registry.vest(id);
                 GrenadeType gr = plugin.registry.grenade(id);
-                if (gr != null) { int left = amount; while (left > 0) { int n = Math.min(left, 16); items.add(plugin.registry.buildGrenade(gr, n)); left -= n; } }
+                ShieldType sh = plugin.registry.shield(id);
+                HelmetType hm = plugin.registry.helmet(id);
+                AttachmentType at = plugin.registry.attachment(id);
+                if (at != null) for (int i = 0; i < amount; i++) items.add(plugin.registry.buildAttachment(at));
+                else if (sh != null) for (int i = 0; i < amount; i++) items.add(plugin.registry.buildShield(sh));
+                else if (hm != null) for (int i = 0; i < amount; i++) items.add(plugin.registry.buildHelmet(hm));
+                else if (gr != null) { int left = amount; while (left > 0) { int n = Math.min(left, 16); items.add(plugin.registry.buildGrenade(gr, n)); left -= n; } }
                 else if (v != null) for (int i = 0; i < amount; i++) items.add(plugin.registry.buildVest(v));
                 else if (g != null) for (int i = 0; i < amount; i++) { ItemStack gi = plugin.registry.buildGun(g); plugin.registry.applySkin(gi, g, target); items.add(gi); }
                 else if (m != null) for (int i = 0; i < amount; i++) items.add(plugin.registry.buildMag(m, m.capacity()));
@@ -148,6 +157,15 @@ if (plugin.rig().showing(pl)) sender.sendMessage(Component.text("   locators (0.
                 sender.sendMessage(Component.text("6. your /viewmodel offset: " + vm.x + " " + vm.y + " " + vm.z + (vm.isDefault() ? " (stock)" : ""), NamedTextColor.GRAY));
                 sender.sendMessage(Component.text("docs/VIEWMODEL.md explains each line.", NamedTextColor.DARK_GRAY));
                 return true;
+            }
+            case "attachments", "attach", "mods" -> {   // 0.38: the weapon modification menu for the gun in hand
+                if (!(sender instanceof Player pl)) { sender.sendMessage(Component.text("In game only.", NamedTextColor.RED)); return true; }
+                if (plugin.attachmentMenu() == null || !plugin.attachmentMenu().open(pl)) sender.sendMessage(Component.text("Hold a gun to open its attachment menu.", NamedTextColor.YELLOW));
+                return true;
+            }
+            case "shieldpose", "shield" -> {   // 0.38: /firearms shieldpose <shield> lowered|raised|lean|gun-raised|gun-lean offset <r> <u> <f> | rotate <x> <y> <z> | scale <s> | reset
+                if (!sender.hasPermission("firearms.admin")) return deny(sender);
+                return shieldPose(sender, args);
             }
             case "flash" -> {   // /firearms flash <player> [intensity 0-1] [seconds] - the flashbang overlay on one player (testing)
                 Player t = args.length > 1 ? plugin.getServer().getPlayerExact(args[1]) : sender instanceof Player pl ? pl : null;
@@ -303,6 +321,40 @@ if (plugin.rig().showing(pl)) sender.sendMessage(Component.text("   locators (0.
         return true;
     }
 
+    /** Live editing of a shield's first-person poses (shields.yml pose.* / gun.*), applied to every raised shield at once. */
+    private boolean shieldPose(CommandSender sender, String[] args) {
+        if (args.length < 4) return shieldUsage(sender);
+        ShieldType sh = plugin.registry.shield(args[1]);
+        if (sh == null) { sender.sendMessage(Component.text("Unknown shield: " + args[1], NamedTextColor.RED)); return true; }
+        String state = args[2].toLowerCase();
+        String base;
+        switch (state) {
+            case "lowered", "raised", "lean" -> base = "shields." + sh.id() + ".pose." + state + ".";
+            case "gun-raised", "gun-lean", "gun_raised", "gun_lean" -> base = "shields." + sh.id() + ".gun." + state.replace('_', '-').substring(4) + ".";
+            default -> { return shieldUsage(sender); }
+        }
+        boolean gunState = base.contains(".gun.");
+        File f = new File(plugin.getDataFolder(), "shields.yml");
+        org.bukkit.configuration.file.YamlConfiguration y = org.bukkit.configuration.file.YamlConfiguration.loadConfiguration(f);
+        double[] cur = gunState ? sh.gunPose(state.substring(4).replace('_', '-')) : sh.pose(state);
+        double[] off = {cur[0], cur[1], cur[2]}, rot = {cur[3], cur[4], cur[5]};
+        double sc = gunState ? 1 : cur[6];
+        try {
+            switch (args[3].toLowerCase()) {
+                case "offset", "position", "move" -> { if (args.length < 7) return shieldUsage(sender); for (int i = 0; i < 3; i++) off[i] = Math.max(-80, Math.min(80, rel(args[4 + i], off[i]))); y.set(base + "offset", list(off)); }
+                case "rotate", "rotation", "rot" -> { if (args.length < 7) return shieldUsage(sender); for (int i = 0; i < 3; i++) rot[i] = rel(args[4 + i], rot[i]); y.set(base + "rotation", list(rot)); }
+                case "scale", "size" -> { if (gunState || args.length < 5) return shieldUsage(sender); sc = Math.max(0.05, Math.min(4, rel(args[4], sc))); y.set(base + "scale", Math.round(sc * 1000) / 1000.0); }
+                case "reset", "clear" -> { y.set(base.substring(0, base.length() - 1), null); }
+                default -> { return shieldUsage(sender); }
+            }
+            y.save(f);
+        } catch (Exception e) { sender.sendMessage(Component.text("Could not write shields.yml: " + e.getMessage(), NamedTextColor.RED)); return true; }
+        plugin.registry.load();
+        sender.sendMessage(Component.text(sh.id() + " " + state + ": offset " + fmt(off) + "  rotate " + fmt(rot) + (gunState ? "" : "  scale " + sc) + "  -> saved to shields.yml, live on every rig now", NamedTextColor.GREEN));
+        return true;
+    }
+    private boolean shieldUsage(CommandSender s) { s.sendMessage(Component.text("/firearms shieldpose <shield> lowered|raised|lean|gun-raised|gun-lean offset <right> <up> <forward> | rotate <x> <y> <z> | scale <s> | reset   (sixteenths / degrees; ~ = keep, ~2 = add 2)", NamedTextColor.YELLOW)); return true; }
+
     private boolean poseUsage(CommandSender s) { s.sendMessage(Component.text("/firearms pose <gun> [first|third|gui|ground|fixed|head|aim] offset <x> <y> <z> | rotate <x> <y> <z> | scale <s> | reset   (model px / degrees; ~ = keep, ~2 = add 2; no state = first; aim = the rig's aim state, live)", NamedTextColor.YELLOW)); return true; }
     private static double rel(String a, double cur) {
         if (a.equals("~")) return cur;
@@ -327,13 +379,19 @@ if (plugin.rig().showing(pl)) sender.sendMessage(Component.text("   locators (0.
 
     private boolean usage(CommandSender s) {
         s.sendMessage(Component.text("Firearms v" + plugin.getPluginMeta().getVersion() + (plugin.duplicateJars != null ? "  (WARNING: several jars: " + plugin.duplicateJars + ")" : ""), NamedTextColor.GOLD));
-        s.sendMessage(Component.text("/firearms list | give <gun|mag|ammo|vest|grenade> [amount] [player] | pose <gun> offset|rotate|scale ... | models | pack | check | host | clips <model> | reload | version", NamedTextColor.YELLOW));
+        s.sendMessage(Component.text("/firearms list | give <gun|mag|ammo|vest|helmet|grenade|shield|attachment> [amount] [player] | attachments | pose <gun> offset|rotate|scale ... | models | pack | check | host | clips <model> | reload | version", NamedTextColor.YELLOW));
         return true;
     }
 
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
-        if (args.length == 1) return filter(Stream.of("list", "give", "pose", "models", "pack", "check", "host", "clips", "reload", "version", "bobbing", "hold", "rig", "mode"), args[0]);
+        if (args.length == 1) return filter(Stream.of("list", "give", "attachments", "pose", "shieldpose", "models", "pack", "check", "host", "clips", "reload", "version", "bobbing", "hold", "rig", "mode"), args[0]);
+        if (args[0].equalsIgnoreCase("shieldpose") || args[0].equalsIgnoreCase("shield")) {
+            if (args.length == 2) return filter(plugin.registry.shieldIds().stream(), args[1]);
+            if (args.length == 3) return filter(Stream.of("lowered", "raised", "lean", "gun-raised", "gun-lean"), args[2]);
+            if (args.length == 4) return filter(Stream.of("offset", "rotate", "scale", "reset"), args[3]);
+            if (args.length >= 5 && args.length <= 7) return List.of("~", "0");
+        }
         if (args.length == 2 && args[0].equalsIgnoreCase("bobbing")) return filter(Stream.of("on", "off"), args[1]);
         if (args[0].equalsIgnoreCase("pose")) {
             if (args.length == 2) return filter(plugin.registry.gunIds().stream(), args[1]);
@@ -347,6 +405,9 @@ if (plugin.rig().showing(pl)) sender.sendMessage(Component.text("   locators (0.
             ids.addAll(plugin.registry.ammoIds());
             ids.addAll(plugin.registry.vestIds());
             ids.addAll(plugin.registry.grenadeIds());
+            ids.addAll(plugin.registry.shieldIds());
+            ids.addAll(plugin.registry.helmetIds());
+            ids.addAll(plugin.registry.attachmentIds());
             return filter(ids.stream(), args[1]);
         }
         if (args.length == 2 && args[0].equalsIgnoreCase("clips")) return filter(plugin.registry.guns().stream().map(GunType::model), args[1]);

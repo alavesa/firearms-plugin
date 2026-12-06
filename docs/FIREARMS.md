@@ -25,11 +25,14 @@ thread at every reload and start, which with 100 000 frame files freezes the ser
 
 | Input | Does |
 | --- | --- |
-| Left-click | fire (semi: one shot per click; auto: hold to spray) |
+| Left-click | fire (semi: one shot per click; auto: hold to spray); with a flashlight: light on / off |
 | Hold right-click | aim down the sight: zoom, tighter spread, the gun's aim pose |
-| F | reload (magazine swap, or one round for pump guns); F again with a full gun = inspect |
+| Right-click with a shield in the off hand | raise / lower the shield (0.38); the sight does not come up |
+| Hold Q with the shield raised | lean the gun out past the shield's edge and fire; a tap of Q toggles the lean (0.38) |
+| F | reload (magazine swap, or one round for pump guns); F again with a full gun = inspect; ends a lean first |
 | Sneak | tighter spread, like aiming |
 | Right-click with a magazine | fill it from loose rounds |
+| `/firearms attachments` | the attachment menu for the gun in hand (0.38) |
 | Left-click with a grenade | unpin and throw |
 - `/firearms mode`: switch a `semi,auto` gun between auto and semi (right-click aims since 0.19).
 
@@ -75,6 +78,87 @@ Right-click during an inspect no longer stops the inspect (0.35, `aim.cancels-in
 the gun glides onto the sights. A reload started while aiming keeps the aim (the clip plays, the gun snaps back onto the
 sight); a reload started from the hip cannot be aimed through until it is done. On the sights the gun is dead still
 (0.36, `sway.aim-multiplier` 0): no breathing, no walk or run sway; reload and inspect still play.
+
+## 0.38: shields, flashlights, attachments, helmets and SCP:CB vests, indoor reverb, the rig watchdog
+
+**The gun that stayed behind** ("when walking or running the gun may stop moving with the player and stay in one
+position"). Found in the 26.3 client: `ClientLevel.tickPassenger` moves a passenger with its vehicle only while that
+passenger is in the client's ticking-entity list - `passenger instanceof Player || tickingEntities.contains(passenger)`.
+A rig part whose last chunk section stopped ticking (a teleport, a respawn, a chunk the client dropped and read again,
+a world change) is never repositioned again and hangs where the player was. The server cannot see the client's lists,
+so the rig now has a **watchdog**: it is re-mounted every `display.rig.remount-ticks` (the two riding packets, nothing
+visible), re-spawned under its own entity ids every `display.rig.respawn-seconds` while nothing is playing, and at once
+after a teleport, respawn, world change or mounting a vehicle (`PlayerTeleportEvent`, `PlayerRespawnEvent`,
+`PlayerChangedWorldEvent`, `EntityMountEvent`). A respawned part shows its current transform at once (no blend), so it
+only happens between clips.
+
+**Crouch - nothing moves.** The crouch cant of 0.35-0.37 is gone: Shift applies no rotation and no offset at all
+(`sway.cant` is ignored). What is left is the client's own camera glide, and that is now started where the client's
+camera already is: `Player.tick` runs `updatePlayerPose` on the client too (verified), so the client's camera begins
+its "half the remaining way per tick" slide half a ping before the server hears of the crouch, and our compensation
+lands half a ping after that - the mirror is started `ping/50` steps in (`display.rig.glide-ping-compensation`). Before,
+the compensation lifted the gun to where the camera had been and it bobbed back down. The remaining movement is the
+one round trip during which the client's passenger point has dropped and our shift has not arrived yet; a server cannot
+remove that (the client decides its own pose).
+
+**Shields** (`shields.yml`, config `shield:`). A shield item goes into the OFF hand next to a gun (any gun up to
+`shield.max-gun-weight` kg) or alone in a hand. Right-click raises / lowers it (`shield.raise: toggle`, or `hold`). Raised,
+the gun is pulled down behind it (the shield's `gun.raised` pose, the animator's new stance layer) and cannot fire; **Q
+leans** the gun out past the shield's edge (`gun.lean`) to fire; F ends the lean and the gun goes back behind the shield
+to reload. Why Q: the 26.3 client tells the server about the drop key (a drop packet, cancelled here) and nothing about E.
+Holding Q is a stream of drop packets after the keyboard's ~0.5 s repeat delay (`KeyboardHandler.keyPress` clicks the key
+mapping on GLFW REPEAT too, verified), so the lean is held while they come and released `shield.lean.release-ticks` after
+they stop; a tap toggles it (`shield.lean.mode: hybrid`; `hold` and `toggle` are the pure forms). A raised shield stops
+every bullet, melee hit and projectile arriving inside `coverage-degrees` of the holder's facing; each costs durability
+(a bullet: its round's `ap`), at 0 the shield breaks. The first-person shield is one more display riding the rig's spacer,
+from a copy of the shield model whose faces carry the rig marker, so it sits in the same depth slice as the gun and,
+being nearer, **hides the gun behind it** - no clipping through. Poses are tuned live: `/firearms shieldpose <shield>
+lowered|raised|lean|gun-raised|gun-lean offset|rotate|scale ...`. Others see the shield item in the off hand (raised or
+not - the vanilla player model has no raised pose for it).
+
+**Flashlights** (`guns.yml kind: flashlight`, config `flashlight:`). Drawn and swayed exactly like a gun (its own
+.bbmodel, the rig, camera lead, the model's own walk / run / idle loops), left-click switches it. On, the world is lit by
+client-side LIGHT blocks: the beam leaves the model's `barrel` locator along a **smoothed** look direction (it lags a
+turn by `smoothing-ticks` and settles, like a torch in a hand), the air cell before what it hits gets light `level` (less
+with distance), a cross of cells spills on the struck face, one or two cells along the beam light the near ground; only
+air cells, undone when the beam moves on or the light goes off. The model's `beam` parts (a translucent cone) show full
+bright while on, its `lens` parts light up, and a post effect darkens the edge of the holder's view a little and warms
+the centre (`flashlight.post-effect`).
+
+**Locomotion loops** (`anim.loops`). Clips named `walk`, `run`, `idle` in any .bbmodel loop on their own: run while
+sprinting, walk while moving, idle while standing; any other clip interrupts them; not on the sights.
+
+**Attachments** (`attachments.yml`, config `attachments:`). Four slots - barrel, grip, sight, stock. The weapon
+.bbmodel names its mounts with locators `locator_barrel` / `locator_grip` / `locator_sight` / `locator_stock` (or
+`mount_sight`, `sight_mount`, `rail_optic`, an empty group of such a name) on the bone that carries them; the attachment
+.bbmodel (`models/attachments/<x>.bbmodel`) has a locator `attach` at its connection point, pointing -Z like a gun. The rig
+lays the attachment's snap frame onto the mount frame every tick - `T_att = T_bone(t) · T(mount) · T(attach)^-1` - on the
+live bone, in the same packet bundle as the gun's parts, so it cannot lag or float; its model is tinted with the rig
+marker like every part. A barrel attachment with its own `barrel` locator moves the shot's origin, tracer and flash to its
+tip. Stats are multiplicative deltas on recoil, side recoil, spread, sway, loudness, plus pitch, aim ticks, `flash: false`
+and a shot `sound-suffix` (`_suppressed` plays `<shot>_suppressed` when the pack has it). The menu is
+`/firearms attachments` with the gun in hand: a 26.3 dialog with one dropdown per slot (what is mounted + every compatible
+attachment in the inventory) and the loadout's stat preview; Apply moves items between inventory and gun and the rig
+re-attaches at once. **NxGUI:** no NxGUI API exists on this build, so the menu is the server's own dialog; the plugin
+soft-depends on NxGUI and logs when it is present.
+
+**Helmets and SCP:CB vests** (`config.yml helmets:` / `armor:`). Vests give NO extra health any more. A vest covers the
+TORSO only: a bullet into the body zone is stopped when its `ap` (mags.yml ammo) is at most the vest's `class`; the vest
+loses `ap` points of its `shots` (the item's durability bar) and is destroyed at 0 (kevlar-shred sound, item removed).
+**Arms** are a new hit zone (`damage.zones.arm-lateral`: a body-band hit that far from the body's centre line, across its
+facing) - arms, legs and the head are bare whatever is worn. Helmets are custom .bbmodels worn in the head slot (the
+client draws a head-slot item without an armour texture as its item model, Display > Head places it): `bulletproof: true`
+stops head shots up to its class the same way; `bulletproof: false` (hard hat, cap, hazmat hood) lets bullets through at
+full damage but takes `protection` off melee, falls, contact, wall impacts and explosions. Old vests in inventories are
+rewritten on the player's next join (the health modifier removed).
+
+**Indoor reverb** (`acoustics:`). A fan of short rays from the shooter's head (up, four 45 degrees up, eight level)
+measures how enclosed the space is; indoors the shot plays `<sound>_reverb` - an .ogg of that name next to the original,
+or the one `/firearms pack` renders with **ffmpeg** when the server has it (cached in `plugins/Firearms/cache/reverb/`).
+A vanilla sound has no variant: indoors it gets one or two quiet lower echoes a few ticks later instead.
+
+**Also:** real Blockbench locators are now scaled and shifted with an oversized model like the cubes (0.37 only did it
+for empty-bone locators). poses.bin is `FPOSES3` (locator frames). The plugin compiles against the 26.3 Paper API now.
 
 ## 0.37: strict viewmodel marker, camera lead, locators, brass from the model
 

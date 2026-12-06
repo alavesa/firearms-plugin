@@ -105,7 +105,9 @@ public final class Ballistics {
      * the gun's pose (the barrel's own forward is used for the tracer and the flash, not for the hit).
      * `ballistics.origin: eye` restores the 0.36 ray from the eye.
      */
-    public void fire(Player shooter, GunType gun, Vector dir, double dmgMult) {
+    public void fire(Player shooter, GunType gun, Vector dir, double dmgMult) { fire(shooter, gun, dir, dmgMult, true); }
+    /** {@code flashLight} false (0.38: a suppressor) = no muzzle-flash light block. */
+    public void fire(Player shooter, GunType gun, Vector dir, double dmgMult, boolean flashLight) {
         Location eye = shooter.getEyeLocation();
         dir = dir.clone().normalize();
         WeaponBallisticsOriginSolver.Origin barrel = plugin.origins() != null ? plugin.origins().barrel(shooter, gun) : null;
@@ -123,7 +125,7 @@ public final class Ballistics {
         Hit hit = trace(from, rayDir, gun.hitscanRange(), shooter);
         Location end = hit != null ? hit.point : from.clone().add(rayDir.clone().multiply(gun.hitscanRange()));
         tracer(muzzle, end);
-        flash(shooter, muzzle);
+        if (flashLight) flash(shooter, muzzle);
         if (hit != null) { resolve(hit, shooter, gun, hit.dist, dmgMult); return; }
         if (gun.range() <= gun.hitscanRange()) return;
         // Projectile phase: continue from the end of the hitscan as a slowing, dropping ray bullet.
@@ -159,9 +161,19 @@ public final class Ballistics {
 
     private void resolve(Hit hit, Player shooter, GunType gun, double distance, double dmgMult) {
         if (hit.entity != null) {
+            double f = falloff(gun, distance);
+            // 0.38: a vehicle or one of its parts (a vehicle plugin's hitbox entity): the vehicle plugin gets the hit first -
+            // FirearmsVehicleHitEvent carries the point, the direction, the round - and may take it over (cancel)
+            if (vehicleLike(hit.entity)) {
+                double amount = gun.damage() * dmgMult * f * plugin.getConfig().getDouble("damage.vehicle-multiplier", 1.0);
+                String ammoId = gun.usesMag() ? (registry.mag(gun.magId().split(",")[0].trim()) != null ? registry.mag(gun.magId().split(",")[0].trim()).ammoId() : "") : gun.ammoId();
+                var ve = new fi.alavesa.firearms.api.FirearmsVehicleHitEvent(shooter, hit.entity, gun.id(), ammoId, amount, hit.point.clone(), hit.dir == null ? new Vector(0, 0, 1) : hit.dir.clone(), ammoAp(gun), hit.penetrations);
+                plugin.getServer().getPluginManager().callEvent(ve);
+                if (ve.isCancelled()) return;
+                dmgMult = amount > 0 ? dmgMult * ve.getDamage() / amount : dmgMult;
+            }
             LivingEntity target = owner(hit.entity, shooter);
             if (target == null) return;
-            double f = falloff(gun, distance);
             if (vehicleLike(target)) {
                 // a car / machine: plain damage to its health (the vehicle plugin handles destruction), no blood, no zones
                 double amount = gun.damage() * dmgMult * f * plugin.getConfig().getDouble("damage.vehicle-multiplier", 1.0);
@@ -176,12 +188,27 @@ public final class Ballistics {
             // Shot through a penetrable wall: less damage per layer passed (ballistics.penetration-damage).
             double pen = Math.pow(Math.max(0, Math.min(1, plugin.getConfig().getDouble("ballistics.penetration-damage", 0.9))), hit.penetrations);
             String zone = zone(target, hit.point, plugin);
-            double zoneMult = plugin.getConfig().getDouble("damage.zones." + zone, zone.equals("head") ? 3.0 : zone.equals("legs") ? 0.8 : 1.0);
+            double zoneMult = plugin.getConfig().getDouble("damage.zones." + zone, zone.equals("head") ? 3.0 : zone.equals("legs") ? 0.8 : zone.equals("arms") ? 0.7 : 1.0);
             double amount = gun.damage() * dmgMult * f * pen * zoneMult;
             if (amount <= 0) return;
-            if (!zone.equals("head")) amount = vestAbsorb(target, amount);   // a vest covers the body, not the head
+            // 0.38: a raised shield in front of the victim takes the bullet (its round's ap in durability)
+            if (plugin.shields() != null) {
+                double through = plugin.shields().block(target, hit.dir, hit.point, Math.max(1, (int) Math.round(ammoAp(gun))), true);
+                if (through >= 0) {
+                    amount *= through;
+                    if (shooter != null && shooter.isOnline()) shooter.playSound(shooter.getLocation(), "minecraft:item.shield.block", 0.5f, 1.3f);
+                    if (amount <= 0.001) return;
+                }
+            }
+            // 0.38: body armour - the vest covers the torso, a bulletproof helmet the head; arms and legs are bare
+            boolean stoppedByArmor = false;
+            if (plugin.armor() != null) {
+                BallisticArmorAndHelmetManager.Outcome o = plugin.armor().bullet(target, zone, ammoAp(gun), amount, hit.point);
+                amount = o.damage(); stoppedByArmor = o.stopped();
+                if (o.hitArmor() && shooter != null && shooter.isOnline()) shooter.playSound(shooter.getLocation(), "minecraft:block.anvil.land", 0.35f, o.stopped() ? 1.9f : 1.5f);
+            }
             if (amount <= 0.001) return;
-            if (!vehicleLike(target) && plugin.blood() != null) plugin.blood().bleed(target, hit.point, hit.dir);
+            if (!vehicleLike(target) && plugin.blood() != null && !stoppedByArmor) plugin.blood().bleed(target, hit.point, hit.dir);
             applyingDamage = true;
             try {
                 if (target instanceof Player victim && !plugin.getConfig().getBoolean("damage.hurt-animation", false)) {
@@ -248,24 +275,11 @@ public final class Ballistics {
         victim.sendActionBar(net.kyori.adventure.text.Component.text("Hit!", net.kyori.adventure.text.format.NamedTextColor.RED));
     }
 
-    /** A worn vest soaks its share of the bullet into its durability; the rest reaches the wearer. */
-    private double vestAbsorb(LivingEntity target, double amount) {
-        var eq = target.getEquipment();
-        if (eq == null) return amount;
-        ItemStack chest = eq.getChestplate();
-        ArmorType vest = registry.vestOf(chest);
-        if (vest == null) return amount;
-        double soak = amount * vest.absorb();
-        boolean broke = registry.damageVest(chest, soak);
-        if (broke) {
-            eq.setChestplate(null);
-            target.getWorld().playSound(target.getLocation(), "minecraft:entity.item.break", 1f, 0.8f);
-            if (target instanceof Player p) p.sendActionBar(net.kyori.adventure.text.Component.text("Your vest is destroyed!", net.kyori.adventure.text.format.NamedTextColor.RED));
-        } else {
-            eq.setChestplate(chest);
-            target.getWorld().playSound(target.getLocation(), "minecraft:item.armor.equip_chain", 0.7f, 0.6f);
-        }
-        return amount - soak;
+    /** The armour-penetration rating of the round this gun fires (mags.yml ammo `ap`, default 1). */
+    double ammoAp(GunType gun) {
+        String ammoId = gun.usesMag() ? (registry.mag(gun.magId().split(",")[0].trim()) != null ? registry.mag(gun.magId().split(",")[0].trim()).ammoId() : "") : gun.ammoId();
+        AmmoType a = registry.ammo(ammoId);
+        return a == null ? 1.0 : a.ap();
     }
 
     /** 1.0 inside the hitscan range, then linear down to falloff-min at the max range. */
@@ -360,19 +374,35 @@ public final class Ballistics {
         if (e instanceof LivingEntity le && !(e instanceof Player) && le.isInvisible()) return true;
         for (String t : e.getScoreboardTags()) {
             String l = t.toLowerCase();
-            if (l.contains("car") || l.contains("vehicle") || l.contains("seat") || l.contains("_part") || l.contains("aimlock")) return true;
+            if (l.contains("car") || l.contains("vehicle") || l.contains("seat") || l.contains("_part") || l.contains("aimlock") || l.startsWith("sbv")) return true;
         }
         return false;
     }
 
-    /** Where on the body the bullet landed: head / body / legs by height fraction of the hitbox. */
-    private static String zone(LivingEntity target, Location point, FirearmsPlugin plugin) {
+    /** Where on the body the bullet landed: head / body / arms / legs - by the height fraction of the hitbox, and (0.38) by
+     *  the lateral offset from the body's own centre line for the arms: a hit in the body band further than
+     *  damage.zones.arm-lateral blocks from the axis, measured across the body's facing (the body yaw, not the head), is
+     *  an arm - the limbs a vest never covers. */
+    static String zone(LivingEntity target, Location point, FirearmsPlugin plugin) {
         double h = target.getHeight();
         if (h < 1.2) return "body";
         double frac = (point.getY() - target.getLocation().getY()) / h;
         if (frac >= plugin.getConfig().getDouble("damage.zones.head-from", 0.75)) return "head";
         if (frac <= plugin.getConfig().getDouble("damage.zones.legs-to", 0.4)) return "legs";
+        if (target instanceof Player || target.getWidth() >= 0.5) {
+            double armFrom = plugin.getConfig().getDouble("damage.zones.arm-lateral", 0.19);
+            if (armFrom > 0 && Math.abs(lateral(target, point)) >= armFrom) return "arms";
+        }
         return "body";
+    }
+
+    /** Sideways offset of a point from the body's centre line, across the body's facing (blocks; + = the body's right). */
+    static double lateral(LivingEntity target, Location point) {
+        double yaw = Math.toRadians(target.getBodyYaw());
+        // the body's right in world space for a yaw (Minecraft: yaw 0 = south (+Z), right = west (-X))
+        double rx = -Math.cos(yaw), rz = -Math.sin(yaw);
+        Location c = target.getLocation();
+        return (point.getX() - c.getX()) * rx + (point.getZ() - c.getZ()) * rz;
     }
 
     /** Muzzle point in the world for this shot: eye + right/up/forward offsets from the gun. */

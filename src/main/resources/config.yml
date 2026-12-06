@@ -129,15 +129,18 @@ blood:
                          # gets a 4 px tile, a trapdoor edge a strip) and never hangs over open air; such a tile is a lone
                          # splatter that does not join its neighbours. false = full tiles everywhere (0.35 look)
 
-# Hit zones: multiplier by where the bullet lands on the hitbox (height fraction). Vests do not cover the head.
+# Hit zones: multiplier by where the bullet lands on the hitbox (height fraction; 0.38: arms by the sideways offset from
+# the body's centre line). A vest covers the body zone only, a bulletproof helmet the head; arms and legs are bare.
 damage:
   vehicle-multiplier: 1.0  # bullets vs cars/machines (their own health; no blood, no hit zones)
   zones:
     head: 3.0
     body: 1.0
+    arms: 0.7
     legs: 0.8
     head-from: 0.75      # top 25 % of the hitbox = head
     legs-to: 0.4         # bottom 40 % = legs
+    arm-lateral: 0.19    # a body-band hit this far (blocks) from the body's centre line, across its facing, is an arm (0 = off)
 
 # ---- Sounds named after the model ----
 # Drop .ogg files into models/sounds named <model>_gunshot, <model>_reload, <model>_inspect (e.g. smg_gunshot.ogg):
@@ -264,15 +267,34 @@ craters:
   model: crater          # custom_model_data string of the crater item model (you texture it)
   size: 0.35             # display scale
 
-# ---- Ballistic vests ----
-# Worn in the chest slot. hearts = extra max health while worn; absorb = share of every bullet the vest soaks
-# instead of the wearer; absorb-hearts = how many hearts of bullet damage it soaks before it is destroyed
-# (its durability bar). Give with /firearms give vest_light. Icon model = .bbmodel or <model>.png in models/.
+# ---- Ballistic vests (0.38: SCP: Containment Breach style) ----
+# Worn in the chest slot. NO extra health any more. A vest covers the TORSO only: a bullet into the body zone is stopped
+# when the round's ap (mags.yml) is at most the vest's class - the wearer takes (1 - mitigation) of the damage, the vest
+# loses ap points of its `shots` (the item's own durability bar) and is destroyed at 0 (kevlar-shred sound, item gone).
+# A round above the vest's class goes through with penetrated-mitigation off and still costs durability. Arms, legs and
+# the head are bare whatever is worn (hit zones: damage.zones). Give with /firearms give vest_light. Icon model = .bbmodel
+# or <model>.png in models/. Old vests in players' inventories are rewritten to this on their next join.
 armor-base: LEATHER_CHESTPLATE
+armor-rules:
+  penetrated-mitigation: 0.4   # share of the damage a vest / helmet still takes off a round ABOVE its class
 armor:
-  vest_light:     { name: "&fLight Vest",     model: vest_light,     hearts: 1, absorb: 0.35, absorb-hearts: 40, color: "9AA3A8" }
-  vest_ballistic: { name: "&fBallistic Vest", model: vest_ballistic, hearts: 3, absorb: 0.55, absorb-hearts: 40, color: "5E6B5A" }
-  vest_heavy:     { name: "&fHeavy Vest",     model: vest_heavy,     hearts: 5, absorb: 0.75, absorb-hearts: 40, color: "3A3A40" }
+  vest_light:     { name: "&fLight Vest",     model: vest_light,     shots: 5,  class: 1, mitigation: 1.0, color: "9AA3A8" }
+  vest_ballistic: { name: "&fBallistic Vest", model: vest_ballistic, shots: 8,  class: 2, mitigation: 1.0, color: "5E6B5A" }
+  vest_heavy:     { name: "&fHeavy MTF Vest", model: vest_heavy,     shots: 10, class: 3, mitigation: 1.0, color: "3A3A40" }
+
+# ---- Helmets (0.38) ----
+# Custom 3D .bbmodel helmets worn in the head slot: models/helmets/<model>.bbmodel (set the model's Display > Head in
+# Blockbench to sit it on the head). bulletproof: true = a head shot of class <= class is stopped (mitigation taken off,
+# ap points of durability lost; a stronger round goes through with penetrated-mitigation off). bulletproof: false = bullets
+# go straight through at full damage (one durability point), but melee, falls, contact, wall impacts and explosions hurt
+# `protection` less while it is worn. At 0 durability the helmet breaks. /firearms give helmet_fast
+helmets:
+  helmet_fast:    { name: "&fFAST Helmet",    model: helmets/helmet_fast,   bulletproof: true,  class: 2, shots: 4, mitigation: 0.85 }
+  helmet_riot:    { name: "&fRiot Helmet",    model: helmets/helmet_riot,   bulletproof: true,  class: 3, shots: 6, mitigation: 0.9 }
+  helmet_mtf:     { name: "&fMTF Helmet",     model: helmets/helmet_mtf,    bulletproof: true,  class: 3, shots: 5, mitigation: 0.9 }
+  hardhat:        { name: "&eFacility Hardhat", model: helmets/hardhat,     bulletproof: false, shots: 6, protection: 0.3 }
+  security_cap:   { name: "&9Security Cap",   model: helmets/security_cap,  bulletproof: false, shots: 4, protection: 0.1 }
+  hazmat_hood:    { name: "&aHazmat Hood",    model: helmets/hazmat_hood,   bulletproof: false, shots: 3, protection: 0.15 }
 
 # ---- Muzzle flash ----
 # Two parts. (1) Baked into the fire animation frames by /firearms pack: a glowing cube at the muzzle (per gun
@@ -289,6 +311,85 @@ flash:
   level: 15
   ticks: 2
   range: 32
+
+# ---- Shields (0.38, shields.yml) ----
+# A shield in the OFF hand next to a gun (or alone in a hand). Right-click raises / lowers it (raise: toggle; hold = like
+# the sight, up while the button is held). Up, the gun is pulled down behind it (the shield's gun: pose in shields.yml) and
+# cannot fire; Q leans the gun out past its edge to fire; F ends the lean and reloads behind the shield. The 26.3 client
+# tells the server about Q (the drop key) and nothing about E, so Q it is: holding Q is a stream of repeated drop events
+# (after the keyboard's ~0.5 s repeat delay) - the lean is held while they come and released release-ticks after they stop;
+# a tap (no repeats) toggles it (mode hybrid). Others see the shield item in the off hand, raised or not.
+shield:
+  enabled: true
+  raise: toggle            # toggle | hold
+  raise-ticks: 5           # the shield comes up / goes down over this many ticks (the gun's stance with it)
+  max-gun-weight: 100      # guns heavier than this (kg, guns.yml weight) cannot be held together with a shield
+  fire-while-raised: false # true = the gun fires from behind the shield without leaning (nothing stops the bullets then)
+  hide-vanilla-first-person: true   # the off-hand shield is drawn by the rig; the vanilla left hand draws nothing
+  lean:
+    mode: hybrid           # hybrid (hold = lean while held, tap = toggle) | hold | toggle
+    release-ticks: 12      # hold: no Q repeat for this long = released (keyboards repeat ~0.5 s after the press at first)
+    ticks: 4               # the lean moves over this many ticks
+  sound-up: minecraft:item.armor.equip_iron
+  sound-down: minecraft:item.armor.equip_chain
+  sound-block: minecraft:item.shield.block
+  sound-break: minecraft:item.shield.break
+
+# ---- Acoustics (0.38): indoors / outdoors gun sounds ----
+# A fan of short rays from the shooter's head (up, four 45 degrees up, eight level, probe-range blocks) measures how much
+# wall and ceiling surrounds them: the enclosure, 0 = open ground, 1 = a closed room. At indoor-threshold and above the
+# shot plays its REVERB variant: the sound <id>_reverb in the pack. /firearms pack renders one for every .ogg under
+# models/ that has none (ffmpeg on the server's PATH; cached in plugins/Firearms/cache/reverb/) - or drop your own
+# <name>_reverb.ogg next to the original. A vanilla sound (minecraft:...) has no variant: indoors it gets one or two quiet
+# lower echoes a few ticks later instead (fallback-echo).
+acoustics:
+  enabled: true
+  probe-range: 12
+  ceiling-weight: 2.0      # the straight-up ray counts this much (a roof is what makes a room ring)
+  indoor-threshold: 0.5
+  cache-ticks: 10          # the probe is re-run for a player this often at most
+  generate-reverb: true    # render <sound>_reverb.ogg with ffmpeg during /firearms pack when the artist made none
+  ffmpeg: ffmpeg           # the ffmpeg binary (a full path if it is not on the PATH)
+  reverb-filter: "aecho=0.7:0.6:35|70|120|200:0.5|0.35|0.25|0.15,lowpass=f=5500,volume=1.05"
+  fallback-echo: true
+  echo-ticks: 2
+
+# ---- Flashlights (0.38): guns.yml  kind: flashlight ----
+# A flashlight is drawn and swayed like a gun (its own .bbmodel, the rig, camera lead, walk / run / idle loops). Left-click
+# switches it; F plays its inspect. On, it lights the world with CLIENT-SIDE light blocks (nothing is placed): the beam
+# leaves the model's `barrel` locator along a smoothed look direction (it lags a turn by smoothing-ticks and settles, like
+# a torch in a hand), the air cell before whatever it hits gets light `level` (less with distance: falloff), a cross of
+# cells around it spills on the struck face, and one or two cells along the beam light the near ground. Everything here can
+# be set per flashlight in guns.yml under  light:  with the same keys. The model's `beam` parts (a translucent cone) show
+# full bright while on and its `lens` parts light up (bone / cube names). The holder's own view gets a post effect that
+# darkens the edges a little and warms the centre (post-effect / post.*).
+flashlight:
+  level: 15
+  range: 24
+  smoothing-ticks: 3       # how far the beam lags the camera (0 = none, 6 = lazy)
+  falloff: 0.5             # share of the level lost at full range (quadratic)
+  spill: true
+  spill-drop: 4            # the spill cells are this many levels dimmer than the spot
+  trail: true              # cells along the beam near the torch
+  view-range: 48           # players this near see the light cells
+  max-cells-per-tick: 8
+  post-effect: true
+  post:
+    dark: 0.35             # how dark the edge of the view gets (0..1)
+    warm: 1.0              # the warm centre tint (0 = none)
+    radius: 0.45           # where the darkening starts (0 = centre, 0.7 = corners)
+    soft: 0.55
+  sound: minecraft:block.lever.click
+
+# ---- Attachments (0.38, attachments.yml) ----
+# Four slots per gun - barrel, grip, sight, stock - filled from the menu /firearms attachments (a dialog) with the gun in
+# hand. The weapon .bbmodel names the mounts with locators locator_barrel / locator_grip / locator_sight / locator_stock
+# (or an empty group of that name) on the bone that carries them; the attachment .bbmodel has a locator `attach` at its
+# connection point. The rig snaps the attachment's frame onto the mount's frame every tick, on the live bone, in the
+# same packet bundle as the gun. A barrel attachment with its own `barrel` locator becomes the shot's origin.
+attachments:
+  enabled: true
+  sound: minecraft:block.iron_trapdoor.close
 
 # ---- Weight ----
 weight:
@@ -335,6 +436,10 @@ anim:
   #   per tick. Per gun: guns.yml  anim: { mode: display }. Tune display.rig below. Needs a client to judge.
   # baked: the older single-model mode (rotations rounded to 22.5 steps).
   mode: display
+  # 0.38: clips named walk / run / idle in the .bbmodel are LOOPS the rig plays on its own: run while sprinting, walk while
+  # moving, idle while standing (a model without an idle clip just breathes). Any other clip interrupts them; they do not
+  # play on the sights. Flashlights and guns alike.
+  loops: true
   frame-ticks: 1         # ticks between sampled frames (1 = one frame per server tick, the most the client can be shown)
   max-frames: 200        # cap per clip (per gun: guns.yml anim.max-frames); a capped clip is reported by /firearms pack
   # Frames whose pose is identical to the previous one are not written: the previous frame simply holds, and
@@ -351,6 +456,9 @@ anim:
   # Which animation NAMES in the .bbmodel mean which clip (exact name first, then "contains"). Add your own words,
   # e.g. "rel" for reload. Per gun: guns.yml anim-names: with the same layout.
   names:
+    walk:    [walk, walking, move]
+    run:     [run, running, sprint]
+    idle:    [idle, breathe, breathing]
     fire:    [fire, shoot, shot, recoil]
     reload:  [reload, rel, mag]
     equip:   [equip, draw, deploy, pull, ready]
@@ -407,6 +515,17 @@ display:
     aim-straight: true           # aiming drops the model's hip cant so the barrel runs parallel to the view
     debug: false                 # log the first parts' transforms when a rig is (re)sent
     static-test: false           # diagnostic: park the parts 2 blocks ahead, not riding - "do the entities show at all?"
+    # 0.38: the watchdog. The 26.3 client moves a passenger along with its vehicle only while that passenger is in its
+    # ticking-entity list; a rig part whose chunk section stopped ticking (a teleport, a respawn, a chunk the client
+    # dropped and re-read) is never moved again and hangs in the air where the player was ("the gun stays behind me").
+    # The rig is re-mounted every remount-ticks (two riding packets, nothing visible) and re-spawned under its own ids
+    # every respawn-seconds while nothing is playing, plus at once after a teleport, respawn, world change or mounting.
+    remount-ticks: 20
+    respawn-seconds: 10
+    # 0.38: the crouch glide starts where the CLIENT's camera already is: the client changes its own pose at once and
+    # the server hears of it half a ping later, so the mirror is started ping/50 steps in (true), else the gun first
+    # rose with the old camera height and bobbed back down (0.37).
+    glide-ping-compensation: true
 
 # ---- Sway: the composable animator (ComposableWeaponAnimator, 0.35) ----
 # Every tick the rig's hand transform is  stabiliser * sway/cant/sprint (about the hand point) * hip<->aim (eased) * the
@@ -449,12 +568,7 @@ sway:
     ticks: 6
     offset: [0.08, -0.10, 0.12]
     rotation: [12, 28, 10]
-  cant:                        # crouching: the gun rolled onto its side at the hand point, shifted inward; fades out on the sights
-    enabled: true
-    degrees: 40
-    ticks: 4                   # default = the aim transition
-    offset: [-0.07, 0.02, 0.0]
-    sway-multiplier: 0.6
+  # cant: REMOVED in 0.38 - Shift moves nothing on the screen any more (no crouch roll, no shift; the keys are ignored).
   camera-lead:                 # 0.37: the gun leads the camera into a turn and settles back when the mouse stops. Lead =
     enabled: true              # tanh(angular velocity x sensitivity) x max-degrees per axis (a soft clamp), from the camera's
     velocity-ticks: 2          # smoothed yaw / pitch speed (degrees per tick, time constant velocity-ticks); the recoil the

@@ -1,5 +1,18 @@
 # Viewmodel: why a held item cannot be moved per player, and how Firearms does it
 
+## 0.38: the watchdog (no gun left behind) and no crouch movement
+
+The 26.3 client repositions a passenger only while it is in the client's ticking-entity list (`ClientLevel.tickPassenger`:
+`passenger instanceof Player || tickingEntities.contains(passenger)`). A rig part whose chunk section stopped ticking - after
+a teleport, a respawn, a world change, a chunk the client dropped and read again - is never moved again and hangs in the
+air where the player was. The rig is now re-mounted every `display.rig.remount-ticks` (two riding packets), re-spawned under
+its own ids every `display.rig.respawn-seconds` while idle, and at once after teleport / respawn / world change / mount.
+`/firearms rig` is unchanged; `display.rig.debug` logs every re-spawn.
+
+Crouching applies no transform at all any more (the cant layer is gone). The camera-glide mirror starts `ping/50` steps
+into the client's glide (`display.rig.glide-ping-compensation`), since the client changes its own pose before the server
+hears of it; what remains is one round trip of the client's own passenger-point jump, which no server can remove.
+
 ## 0.37: only marked vertices are the rig; the crouch glide; the gun leads the turn
 
 **Strict marker.** The 0.36 shader treated every opaque vertex within two blocks of the camera as the rig, because the

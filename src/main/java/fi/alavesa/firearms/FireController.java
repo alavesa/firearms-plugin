@@ -106,6 +106,9 @@ public final class FireController implements Listener {
                 trigger(p, gun, item);
             } else if (right) {
                 event.setCancelled(true);
+                // 0.38: with a shield in the off hand the right-click raises / lowers the shield instead of the sight
+                if (plugin.shields() != null && plugin.shields().handleRightClick(p, gun)) return;
+                if (gun.isFlashlight()) return;   // a flashlight has no sight
                 // HOLD to aim: the client re-sends the right-click every ~4 ticks while the button is down (the
                 // charged crossbow never starts a continuous use), so "still held" = a click within the last few ticks
                 aimSeen.put(p.getUniqueId(), plugin.getServer().getCurrentTick());
@@ -132,6 +135,7 @@ public final class FireController implements Listener {
         int tick = plugin.getServer().getCurrentTick();
         Long last = lastSwing.put(id, now);
         lastSwingTick.put(id, tick);
+        if (gun.isFlashlight()) { if (plugin.flashlights() != null) plugin.flashlights().toggle(p, gun); return; }   // 0.38: the light, not a shot
         boolean auto = registry.isAuto(item, gun);
         if (gun.rhythm() && auto) {
             Integer prev = rhythmPrevTap.put(id, tick);
@@ -146,6 +150,7 @@ public final class FireController implements Listener {
     private void fire(Player p, GunType gun, ItemStack item) {
         UUID id = p.getUniqueId();
         long now = System.currentTimeMillis();
+        if (plugin.shields() != null && !plugin.shields().canFire(p)) return;   // 0.38: the gun is behind a raised shield (Q leans it out)
         if (reloadingMag.contains(id)) return;                       // a magazine swap cannot be interrupted
         Integer du = drawUntil.get(id);
         if (du != null && plugin.getServer().getCurrentTick() < du) return;   // still drawing the gun: no shooting
@@ -161,12 +166,17 @@ public final class FireController implements Listener {
         nextShotAt.put(id, now + gun.shotIntervalMs());
         lastShotTick.put(id, (long) plugin.getServer().getCurrentTick());
         registry.setRounds(item, rounds - 1, capacity(item, gun));
+        AttachmentType.Loadout lo = registry.loadout(item);   // 0.38: the attachments' effect on this shot
         String shot = gun.sound() == null || gun.sound().isEmpty() || gun.sound().startsWith("minecraft:") ? registry.modelSound(gun.model(), "gunshot") : null;
-        p.getWorld().playSound(p.getLocation(), shot != null ? shot : gun.sound(), 1.2f, gun.pitch());
+        String soundId = shot != null ? shot : gun.sound();
+        if (!lo.soundSuffix().isEmpty() && registry.hasSound(soundId + lo.soundSuffix())) soundId = soundId + lo.soundSuffix();   // a suppressor's own report
+        // 0.38: indoors the reverb variant of the shot plays (Acoustics), outdoors the plain one
+        if (plugin.acoustics() != null) plugin.acoustics().play(p, p.getLocation(), soundId, (float) (1.2f * lo.volume()), (float) (gun.pitch() + lo.pitch()));
+        else p.getWorld().playSound(p.getLocation(), soundId, (float) (1.2f * lo.volume()), (float) (gun.pitch() + lo.pitch()));
         Vector aim = p.getEyeLocation().getDirection();
-        for (int i = 0; i < gun.pellets(); i++) ballistics.fire(p, gun, spread(p, gun), 1.0);
+        for (int i = 0; i < gun.pellets(); i++) ballistics.fire(p, gun, spread(p, gun, lo), 1.0, lo.flash());
         if (registry.casingModel(gun) != null) casings.eject(p, gun, aim);
-        recoil(p, gun);
+        recoil(p, gun, lo);
         knockback(p, gun, aim);
         playClip(p, gun, item, "fire");
     }
@@ -213,8 +223,9 @@ public final class FireController implements Listener {
 
     /** Aim direction with the gun's spread: tighter when sneaking, looser moving / sprinting / airborne, and wider for a
      *  moment after the camera was swung hard (0.37: the animator's rotational instability, accuracy.flick-penalty). */
-    private Vector spread(Player p, GunType gun) {
-        double deg = isAiming(p) ? gun.aimAccuracy() : gun.accuracy();
+    private Vector spread(Player p, GunType gun) { return spread(p, gun, AttachmentType.Loadout.NONE); }
+    private Vector spread(Player p, GunType gun, AttachmentType.Loadout lo) {
+        double deg = (isAiming(p) ? gun.aimAccuracy() : gun.accuracy()) * lo.spread();
         Vector v = p.getVelocity();
         boolean moving = v.getX() * v.getX() + v.getZ() * v.getZ() > 0.006;
         if (p.isSprinting()) deg += plugin.getConfig().getDouble("accuracy.sprint-penalty", 2.5);
@@ -244,10 +255,11 @@ public final class FireController implements Listener {
      *  packet by tick(): rotation only, no teleport, no movement-speed change. */
     private final Map<UUID, double[][]> recoilQueue = new ConcurrentHashMap<>();   // per player: [tick ahead][yaw, pitch]
 
-    private void recoil(Player p, GunType gun) {
+    private void recoil(Player p, GunType gun) { recoil(p, gun, AttachmentType.Loadout.NONE); }
+    private void recoil(Player p, GunType gun, AttachmentType.Loadout lo) {
         double mult = isAiming(p) ? plugin.getConfig().getDouble("recoil.aim-multiplier", 0.5) : 1.0;
-        double up = gun.recoil() * mult;
-        double side = (ThreadLocalRandom.current().nextDouble() * 2 - 1) * gun.hRecoil() * mult;
+        double up = gun.recoil() * mult * lo.recoil();
+        double side = (ThreadLocalRandom.current().nextDouble() * 2 - 1) * gun.hRecoil() * mult * lo.hRecoil();
         double sh = gun.shake() * mult;
         if (up == 0 && side == 0 && sh == 0) return;
         int kickTicks = Math.max(1, plugin.getConfig().getInt("recoil.kick-ticks", 8));
@@ -302,6 +314,13 @@ public final class FireController implements Listener {
         event.setCancelled(true);
         Integer du = drawUntil.get(p.getUniqueId());
         if (du != null && plugin.getServer().getCurrentTick() < du) return;   // still drawing: no reload, no inspect
+        if (plugin.shields() != null) plugin.shields().stopLean(p);   // 0.38: F ends the lean - the gun reloads behind the shield
+        if (gun.isFlashlight()) {   // nothing to load: F is the inspect
+            playClip(p, gun, item, registry.pickVariant(gun.model(), "inspect", false, healthFraction(p)));
+            String snd = registry.modelSound(gun.model(), "inspect");
+            if (snd != null) p.getWorld().playSound(p.getLocation(), snd, 1f, 1f);
+            return;
+        }
         boolean started = gun.pumpAction() || !gun.usesMag() ? startPumpReload(p, gun, item) : startMagReload(p, gun, item);
         // Second use of the reload key: full gun or nothing to load -> the "inspect" animation.
         if (!started && !reloadingMag.contains(p.getUniqueId()) && !reloadingPump.contains(p.getUniqueId())) {
@@ -469,6 +488,10 @@ public final class FireController implements Listener {
         boolean holdingGun = registry.gunOf(p.getInventory().getItemInMainHand()) != null;
         boolean movingGun = registry.gunOf(event.getCursor()) != null || registry.gunOf(event.getCurrentItem()) != null
             || (event.getHotbarButton() >= 0 && registry.gunOf(p.getInventory().getItem(event.getHotbarButton())) != null);
+        // 0.38: a shield is the one thing that may go into the off hand next to a gun
+        boolean movingShield = registry.shieldOf(event.getCursor()) != null || registry.shieldOf(event.getCurrentItem()) != null
+            || (event.getHotbarButton() >= 0 && registry.shieldOf(p.getInventory().getItem(event.getHotbarButton())) != null);
+        if (movingShield && !movingGun) return;
         // CREATIVE mode: the client sends "clear the source slot" and "set slot 40" as two separate packets. Cancelling the
         // second one deleted the gun (the first had already gone through) - so let it land and bounce it back next tick.
         if (event instanceof org.bukkit.event.inventory.InventoryCreativeEvent) {
@@ -490,6 +513,7 @@ public final class FireController implements Listener {
     private void clearOffhand(Player p) {
         ItemStack off = p.getInventory().getItemInOffHand();
         if (off == null || off.getType().isAir()) return;
+        if (registry.shieldOf(off) != null) return;   // 0.38: the shield stays
         p.getInventory().setItemInOffHand(null);
         var left = p.getInventory().addItem(off);
         left.values().forEach(l -> p.getWorld().dropItemNaturally(p.getLocation(), l));
@@ -549,6 +573,8 @@ public final class FireController implements Listener {
         nextShotAt.remove(id); lastSwing.remove(id); lastShotTick.remove(id); drawUntil.remove(id); aimSeen.remove(id);
         lastSwingTick.remove(id); rhythmPrevTap.remove(id); rhythmActive.remove(id); recoilQueue.remove(id);
         if (plugin.animator() != null) plugin.animator().forget(id);
+        if (plugin.flashlights() != null) plugin.flashlights().forget(event.getPlayer());
+        if (plugin.acoustics() != null) plugin.acoustics().forget(id);
     }
 
     // ------------------------------------------------------------------ aiming down the sight
@@ -564,6 +590,11 @@ public final class FireController implements Listener {
 
     /** Testing aid: one trigger pull from the console. */
     public void forceFire(Player p) { ItemStack item = p.getInventory().getItemInMainHand(); GunType gun = registry.gunOf(item); if (gun != null) fire(p, gun, item); }
+
+    /** 0.38: the shield went up (the sight comes down) or came down. */
+    void shieldChanged(Player p, boolean up) {
+        if (up && aiming.contains(p.getUniqueId())) exitAim(p, registry.gunOf(p.getInventory().getItemInMainHand()), p.getInventory().getItemInMainHand(), false);
+    }
 
     /** Sneaking counts as aiming too (config aim.sneak-aims), as it always did. */
     public boolean isAiming(Player p) { return aiming.contains(p.getUniqueId()) || (plugin.getConfig().getBoolean("aim.sneak-aims", true) && p.isSneaking()); }
@@ -747,6 +778,7 @@ public final class FireController implements Listener {
     public void refreshArms(Player p) {
         if (!ArmSkin.ready(p.getUniqueId())) { ArmSkin.load(plugin, p, () -> refreshArms(p)); return; }
         PlayerInventory inv = p.getInventory();
+        if (plugin.armor() != null) plugin.armor().migrate(inv);   // 0.38: pre-0.38 vests lose their health bonus
         for (int i = 0; i < inv.getSize(); i++) {
             ItemStack it = inv.getItem(i);
             GunType g = registry.gunOf(it);

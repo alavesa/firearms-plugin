@@ -1,6 +1,6 @@
 # Firearms
 
-Ray-based guns plugin for Paper 26.3 (compiled against the 1.21.4 API; the first-person rig, viewmodel and aiming verified on a real 26.3 client in 0.30).
+Ray-based guns plugin for Paper 26.3 (compiled against the 26.3 Paper API since 0.38; the first-person rig, viewmodel and aiming verified on a real 26.3 client in 0.30).
 
 - LEFT-click fires; **hold** left on an AUTO gun to spray (0.36: barrier-free trigger - the client's mining stream on a zero-collision client-side envelope, read by a press / sustain / release state machine), SEMI = one per click
 - **F** reloads: magazine swap, or one round at a time for pump-action guns (shooting interrupts and keeps what was loaded)
@@ -12,13 +12,14 @@ Ray-based guns plugin for Paper 26.3 (compiled against the 1.21.4 API; the first
 - Craters (bullet holes) as ItemDisplays you texture
 - `.bbmodel` → resource pack: drop Blockbench files in `plugins/Firearms/models/`, run `/firearms pack`; first person is a client-side item_display rig (display mode, default since 0.27), so post effects reach the gun and `/viewmodel` moves it per player
 - Aiming on the rig: each player's hip pose blends to one shared aim pose and back, interpolated by the client, tuned live with `/firearms pose <gun> aim ...`; animated blood/hole textures via .mcmeta
+- 0.38: shields (off-hand, right-click raise, hold Q to lean out and fire, F reloads behind it; the first-person shield is a rig part that hides the gun behind it), flashlights (`kind: flashlight`: smoothed client-side light beam, beam / lens parts, post effect), attachments in four slots snapped locator-to-locator on the live rig with a dialog menu, custom 3D helmets, SCP:CB vests (no health bonus: torso shots stopped by class and the item's durability bar, arms / legs bare), indoor reverb variants (ffmpeg-rendered or your own `_reverb.ogg`), walk / run / idle loop clips, the rig watchdog (the gun never stays behind after a teleport / respawn), no crouch movement at all
 - 0.37: strict viewmodel marker (blood puddles and ground items no longer sway or show through walls; the hands carry a colour marker), the crouch glide (no pitch sway / dip while crouching), camera-lead sway (the gun leads the turn, horizontal-only on the sights, flick penalty on the spread), `.bbmodel` locators `barrel` / `shell_eject` carried through the live rig as the firing and ejection origins, brass compiled out of the weapon model, full-bright randomly rolled muzzle flash, blood tiles fitted to their collision footprint, no bullet holes on water
 - 0.36: the rig at its real size, never behind a wall (core item shader: depth partition, glslang-validated) and never bobbing with the world (the client's view bob is removed from the rig in the shader); dead still on the sights; `/viewmodel bobbing off` for clients with View Bobbing off; blood in three texture sets (default, fresh, dried) exported to `models/blood/<style>/` to edit
 - 0.35: composable sway (counter view-bob, idle / walk / run figure-8, crouch side-cant, sprint carry, eased per-gun aim transition, inspect + aim at once), connected blood puddle tiles on any block face (slabs, snow, walls, ceilings), hands auto-remapped onto the holder's skin
 - Smooth eased camera recoil (rotation packets only), camera shake; flashbang as per-player post effects (0.35: white-out, blur, drained colour that fade level by level - a post shader, never a core shader) plus a full-screen font glyph for the hard white
 - Grenades: frag, incendiary, smoke, flashbang; an `experimental` gun where new features (rhythm fire detection, camera shake) are tried first; `/firearms rig` + docs/VIEWMODEL.md for viewmodel troubleshooting
 
-Commands: `/firearms list | give <id> [n] [player] | models | pack | mode | reload`, `/viewmodel <right> <up> <forward> | reset`
+Commands: `/firearms list | give <id> [n] [player] | attachments | shieldpose ... | models | pack | mode | reload`, `/viewmodel <right> <up> <forward> | reset`
 
 ## RP Engine
 

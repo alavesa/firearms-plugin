@@ -34,6 +34,11 @@ public final class Registry {
     private final Map<String, AmmoType> ammo = new LinkedHashMap<>();
     private final Map<String, ArmorType> vests = new LinkedHashMap<>();
     private final Map<String, GrenadeType> grenades = new LinkedHashMap<>();
+    private final Map<String, ShieldType> shields = new LinkedHashMap<>();   // 0.38 (shields.yml)
+    private final Map<String, HelmetType> helmets = new LinkedHashMap<>();   // 0.38 (config.yml helmets:)
+    private final Map<String, AttachmentType> attachments = new LinkedHashMap<>();   // 0.38 (attachments.yml)
+    /** attachment model -> its snap frame {x, y, z (px), rx, ry, rz (deg)} and barrel tip {x, y, z} from anim-index.yml (0.38). */
+    private final Map<String, double[]> attachSnap = new HashMap<>(), attachBarrel = new HashMap<>();
     /** model -> skin pixel order (u,v pairs) for the classic / slim hand variants (from anim-index.yml). */
     private final Map<String, List<int[]>> skinClassic = new LinkedHashMap<>(), skinSlim = new LinkedHashMap<>();
     /** model -> clip -> [frames, frameTicks], written by the pack generator (models/anim-index.yml). */
@@ -49,7 +54,7 @@ public final class Registry {
     /** model -> clip key -> the animation's own name in the .bbmodel (for the empty / full / tactical keywords). */
     private final Map<String, Map<String, String>> clipNames = new LinkedHashMap<>();
 
-    final NamespacedKey gunKey, magKey, ammoKey, roundsKey, uidKey, craterKey, vestKey, grenadeKey, modeKey;
+    final NamespacedKey gunKey, magKey, ammoKey, roundsKey, uidKey, craterKey, vestKey, grenadeKey, modeKey, shieldKey, helmetKey, attachmentKey;
 
     /** True once a gun was successfully given the adventure-mode can_break component. */
     static boolean canBreakOk = false;
@@ -67,12 +72,43 @@ public final class Registry {
         vestKey = new NamespacedKey(plugin, "vest");
         grenadeKey = new NamespacedKey(plugin, "grenade");
         modeKey = new NamespacedKey(plugin, "fire_mode");
+        shieldKey = new NamespacedKey(plugin, "shield");
+        helmetKey = new NamespacedKey(plugin, "helmet");
+        attachmentKey = new NamespacedKey(plugin, "attachment");
     }
 
     // ------------------------------------------------------------------ loading
 
     public void load() {
-        guns.clear(); mags.clear(); ammo.clear(); anims.clear(); frameStarts.clear(); clipLengths.clear(); displayModels.clear(); vests.clear(); animSounds.clear(); grenades.clear(); clipNames.clear(); skinClassic.clear(); skinSlim.clear();
+        guns.clear(); mags.clear(); ammo.clear(); anims.clear(); frameStarts.clear(); clipLengths.clear(); displayModels.clear(); vests.clear(); animSounds.clear(); grenades.clear(); clipNames.clear(); skinClassic.clear(); skinSlim.clear(); shields.clear();
+        // 0.38: attachments.yml
+        attachments.clear(); attachSnap.clear(); attachBarrel.clear();
+        File atf = new File(plugin.getDataFolder(), "attachments.yml");
+        if (!atf.exists()) plugin.saveResource("attachments.yml", false);
+        ConfigurationSection ats = YamlConfiguration.loadConfiguration(atf).getConfigurationSection("attachments");
+        if (ats != null) for (String id : ats.getKeys(false)) {
+            ConfigurationSection s = ats.getConfigurationSection(id);
+            if (s == null) continue;
+            String key = id.toLowerCase();
+            WeaponBallisticsOriginSolver.Role slot = WeaponBallisticsOriginSolver.Role.mountOf(s.getString("slot", "sight"));
+            if (slot == null) { plugin.getLogger().warning("attachments.yml: " + id + " has an unknown slot '" + s.getString("slot") + "' (barrel / grip / sight / stock) - skipped"); continue; }
+            java.util.Set<String> fits = new java.util.HashSet<>();
+            for (String f : s.getStringList("fits")) fits.add(f.trim().toLowerCase());
+            if (fits.isEmpty()) fits.add("*");
+            attachments.put(key, new AttachmentType(key, s.getString("name", id), s.getString("model", "attachments/" + key).toLowerCase(), slot, fits, s.getConfigurationSection("stats")));
+        }
+        // 0.38: shields.yml
+        File shf = new File(plugin.getDataFolder(), "shields.yml");
+        if (!shf.exists()) plugin.saveResource("shields.yml", false);
+        ConfigurationSection shs = YamlConfiguration.loadConfiguration(shf).getConfigurationSection("shields");
+        if (shs != null) for (String id : shs.getKeys(false)) {
+            ConfigurationSection s = shs.getConfigurationSection(id);
+            if (s == null) continue;
+            String key = id.toLowerCase();
+            shields.put(key, new ShieldType(key, s.getString("name", id), s.getString("model", "shields/" + key).toLowerCase(), Math.max(1, s.getInt("durability", 60)),
+                Math.max(5, Math.min(180, s.getDouble("coverage-degrees", 70))), s.getBoolean("block-melee", true), s.getBoolean("block-projectiles", true),
+                Math.max(0, Math.min(1, s.getDouble("damage-through", 0))), Math.max(0, s.getDouble("weight", 4)), s));
+        }
         File grf = new File(plugin.getDataFolder(), "grenades.yml");
         if (!grf.exists()) plugin.saveResource("grenades.yml", false);
         ConfigurationSection grs = YamlConfiguration.loadConfiguration(grf).getConfigurationSection("grenades");
@@ -89,8 +125,21 @@ public final class Registry {
             if (s == null) continue;
             int color = 0x8A8A8A;
             try { color = Integer.parseInt(s.getString("color", "8A8A8A").replace("#", ""), 16); } catch (NumberFormatException ignored) { }
+            // 0.38: shots / class / mitigation; the old hearts / absorb / absorb-hearts keys are ignored (an old vest with
+            // absorb-hearts and no shots gets shots = 5)
             vests.put(id.toLowerCase(), new ArmorType(id.toLowerCase(), s.getString("name", id), s.getString("model", id.toLowerCase()),
-                s.getDouble("hearts", 1), s.getDouble("absorb-hearts", 40), Math.max(0, Math.min(1, s.getDouble("absorb", 0.5))), color));
+                Math.max(1, s.getInt("shots", 5)), Math.max(0, s.getDouble("class", 1)), Math.max(0, Math.min(1, s.getDouble("mitigation", 1.0))),
+                Math.max(0, Math.min(1, s.getDouble("penetrated-mitigation", plugin.getConfig().getDouble("armor-rules.penetrated-mitigation", 0.4)))), color));
+        }
+        helmets.clear();
+        ConfigurationSection hs = plugin.getConfig().getConfigurationSection("helmets");
+        if (hs != null) for (String id : hs.getKeys(false)) {
+            ConfigurationSection s = hs.getConfigurationSection(id);
+            if (s == null) continue;
+            helmets.put(id.toLowerCase(), new HelmetType(id.toLowerCase(), s.getString("name", id), s.getString("model", "helmets/" + id.toLowerCase()).toLowerCase(),
+                s.getBoolean("bulletproof", true), Math.max(0, s.getDouble("class", 1)), Math.max(1, s.getInt("shots", 4)),
+                Math.max(0, Math.min(1, s.getDouble("mitigation", 0.85))), Math.max(0, Math.min(1, s.getDouble("penetrated-mitigation", plugin.getConfig().getDouble("armor-rules.penetrated-mitigation", 0.4)))),
+                Math.max(0, Math.min(1, s.getDouble("protection", 0.2)))));
         }
         File gf = new File(plugin.getDataFolder(), "guns.yml");
         File mf = new File(plugin.getDataFolder(), "mags.yml");
@@ -112,6 +161,11 @@ public final class Registry {
                     s.getDouble("damage", 12), s.getDouble("duration", 10), s.getDouble("speed", 1.2)));
             }
         }
+        if (!plugin.getConfig().getBoolean("merged-038", false)) {   // 0.38: the flashlight example
+            mergeDefaults(gf, "guns.yml", "guns", List.of("flashlight"));
+            plugin.getConfig().set("merged-038", true);
+            plugin.saveConfig();
+        }
         YamlConfiguration g = YamlConfiguration.loadConfiguration(gf);
         YamlConfiguration m = YamlConfiguration.loadConfiguration(mf);
 
@@ -120,7 +174,7 @@ public final class Registry {
             ConfigurationSection s = as.getConfigurationSection(id);
             if (s == null) continue;
             ammo.put(id.toLowerCase(), new AmmoType(id.toLowerCase(), s.getString("name", id),
-                s.getString("model", id.toLowerCase()), Math.max(1, Math.min(99, s.getInt("stack", 64)))));
+                s.getString("model", id.toLowerCase()), Math.max(1, Math.min(99, s.getInt("stack", 64))), Math.max(0.1, s.getDouble("ap", 1.0))));
         }
         ConfigurationSection ms = m.getConfigurationSection("mags");
         if (ms != null) for (String id : ms.getKeys(false)) {
@@ -178,8 +232,24 @@ public final class Registry {
                 s.getString("fire-detect", "hold").trim().toLowerCase(),
                 Math.max(0, s.getDouble("shake", 0)),
                 s.getConfigurationSection("aim-pose"),
-                swaySection(s)));
+                swaySection(s),
+                s.getString("kind", "gun").trim().toLowerCase(),
+                s.getConfigurationSection("light")));
         }
+        // 0.38: which sounds the pack has (for the reverb variants): every .ogg under models/ by its event name, plus the
+        // variants /firearms pack rendered itself (models/sounds-index.yml)
+        soundEvents.clear();
+        File md = new File(plugin.getDataFolder(), "models");
+        if (md.isDirectory()) try (var walk = java.nio.file.Files.walk(md.toPath())) {
+            walk.filter(pth -> pth.toString().toLowerCase(java.util.Locale.ROOT).endsWith(".ogg") && java.nio.file.Files.isRegularFile(pth)).forEach(pth -> {
+                String rel = md.toPath().relativize(pth).toString().replace(File.separatorChar, '/');
+                rel = rel.substring(0, rel.length() - 4).toLowerCase(java.util.Locale.ROOT);
+                if (rel.startsWith("sounds/")) rel = rel.substring(7);
+                soundEvents.add("firearms:" + String.join(".", java.util.Arrays.stream(rel.split("/")).map(x -> x.replaceAll("[^a-z0-9_]", "_")).toList()));
+            });
+        } catch (Exception ignored) { }
+        File si = new File(md, "sounds-index.yml");
+        if (si.exists()) for (String ev : YamlConfiguration.loadConfiguration(si).getStringList("events")) soundEvents.add(ev.startsWith("firearms:") ? ev : "firearms:" + ev);
         // Animation frame index written by the pack generator.
         File ai = new File(new File(plugin.getDataFolder(), "models"), "anim-index.yml");
         if (ai.exists()) {
@@ -195,8 +265,10 @@ public final class Registry {
                 if (s.contains("skin-classic")) { skinClassic.put(model, pixels(s.getString("skin-classic", ""))); skinSlim.put(model, pixels(s.getString("skin-slim", ""))); }
                 if (s.getBoolean("display", false)) displayModels.add(model);
                 if (s.contains("casing-model")) casingFromModel.put(model, s.getString("casing-model"));
+                if (s.contains("attach")) { List<Double> l = s.getDoubleList("attach"); if (l.size() == 12) { double[] d = new double[12]; for (int i = 0; i < 12; i++) d[i] = l.get(i); attachSnap.put(model, d); } }
+                if (s.contains("attach-barrel")) { List<Double> l = s.getDoubleList("attach-barrel"); if (l.size() == 3) attachBarrel.put(model, new double[]{l.get(0), l.get(1), l.get(2)}); }
                 for (String clip : s.getKeys(false)) {
-                    if (clip.startsWith("skin-") || clip.equals("display") || clip.equals("casing-model")) continue;
+                    if (clip.startsWith("skin-") || clip.equals("display") || clip.equals("casing-model") || clip.equals("attach") || clip.equals("attach-barrel")) continue;
                     clips.put(clip, new int[]{ s.getInt(clip + ".frames", 0), Math.max(1, s.getInt(clip + ".frame-ticks", 1)) });
                     if (s.contains(clip + ".frame-at")) { List<Integer> at = s.getIntegerList(clip + ".frame-at"); int[] fa = new int[at.size()]; for (int i = 0; i < fa.length; i++) fa[i] = at.get(i); starts.put(clip, fa); }
                     if (s.contains(clip + ".ticks")) lengths.put(clip, s.getInt(clip + ".ticks"));
@@ -243,8 +315,8 @@ public final class Registry {
             }
             if (added.isEmpty()) return;
             cur.save(file);
-            plugin.getLogger().info(resource + ": added " + added + " (new in 0.27)");
-        } catch (Exception e) { plugin.getLogger().warning(resource + ": could not add the 0.27 defaults: " + e); }
+            plugin.getLogger().info(resource + ": added the new default entries " + added);
+        } catch (Exception e) { plugin.getLogger().warning(resource + ": could not add the new defaults: " + e); }
     }
 
     /** "a,b,c" -> double[3], or def when it does not parse. */
@@ -265,6 +337,33 @@ public final class Registry {
     public java.util.Collection<GunType> guns() { return Collections.unmodifiableCollection(guns.values()); }
     public java.util.Collection<MagType> mags() { return Collections.unmodifiableCollection(mags.values()); }
     public java.util.Collection<AmmoType> ammos() { return Collections.unmodifiableCollection(ammo.values()); }
+    public ShieldType shield(String id) { return id == null ? null : shields.get(id.toLowerCase()); }
+    public List<String> shieldIds() { return new ArrayList<>(shields.keySet()); }
+    public java.util.Collection<ShieldType> shields() { return Collections.unmodifiableCollection(shields.values()); }
+    public ShieldType shieldOf(ItemStack it) {
+        if (it == null || !it.hasItemMeta()) return null;
+        return shield(it.getItemMeta().getPersistentDataContainer().get(shieldKey, PersistentDataType.STRING));
+    }
+
+    /** A shield item (0.38): the plain base item showing the shield model, its durability bar = hits left. */
+    public ItemStack buildShield(ShieldType s) {
+        ItemStack item = new ItemStack(base());
+        ItemMeta meta = item.getItemMeta();
+        meta.displayName(name(s.name()));
+        meta.lore(List.of(
+            Component.text("Off hand next to a gun: right-click raises it", NamedTextColor.GRAY).decoration(TextDecoration.ITALIC, false),
+            Component.text("Hold Q to lean out and fire, F reloads behind it", NamedTextColor.GRAY).decoration(TextDecoration.ITALIC, false),
+            Component.text("Stops " + s.durability() + " hits from the front (" + Math.round(s.coverageDegrees() * 2) + " degrees)", NamedTextColor.DARK_GRAY).decoration(TextDecoration.ITALIC, false)));
+        setModel(meta, s.model());
+        meta.setMaxStackSize(1);
+        var pdc = meta.getPersistentDataContainer();
+        pdc.set(shieldKey, PersistentDataType.STRING, s.id());
+        pdc.set(uidKey, PersistentDataType.STRING, UUID.randomUUID().toString());
+        if (meta instanceof Damageable d) { d.setMaxDamage(s.durability()); d.setDamage(0); }
+        item.setItemMeta(meta);
+        return item;
+    }
+
     public ArmorType vest(String id) { return id == null ? null : vests.get(id.toLowerCase()); }
     public List<String> vestIds() { return new ArrayList<>(vests.keySet()); }
     public java.util.Collection<ArmorType> vests() { return Collections.unmodifiableCollection(vests.values()); }
@@ -274,25 +373,119 @@ public final class Registry {
         catch (IllegalArgumentException e) { return Material.LEATHER_CHESTPLATE; }
     }
 
-    /** A vest: dyed chestplate, custom model, +hearts max health while worn, durability = absorb-hearts (in
-     *  half-hearts), no vanilla armour points (bullets are handled by Ballistics, not the armour formula). */
+    /** A vest (0.38): dyed chestplate, custom icon model, NO health bonus; durability = the shots it stops (torso only),
+     *  no vanilla armour points (bullets are handled by Ballistics, not the armour formula). */
     public ItemStack buildVest(ArmorType v) {
         ItemStack item = new ItemStack(vestBase());
         ItemMeta meta = item.getItemMeta();
         meta.displayName(name(v.name()));
         meta.lore(List.of(
-            Component.text("+" + trim(v.hearts()) + " heart" + (v.hearts() == 1 ? "" : "s") + " while worn", NamedTextColor.GRAY).decoration(TextDecoration.ITALIC, false),
-            Component.text("Soaks " + Math.round(v.absorb() * 100) + "% of each bullet, " + trim(v.absorbHearts()) + " hearts before it breaks", NamedTextColor.DARK_GRAY).decoration(TextDecoration.ITALIC, false)));
+            Component.text("Stops torso shots of class " + trim(v.ballisticClass()) + " and below", NamedTextColor.GRAY).decoration(TextDecoration.ITALIC, false),
+            Component.text(v.shots() + " points before it is destroyed; arms, legs and head are bare", NamedTextColor.DARK_GRAY).decoration(TextDecoration.ITALIC, false)));
         setModel(meta, v.model());
         if (meta instanceof org.bukkit.inventory.meta.LeatherArmorMeta lam) lam.setColor(org.bukkit.Color.fromRGB(v.color() & 0xFFFFFF));
-        meta.addAttributeModifier(org.bukkit.attribute.Attribute.MAX_HEALTH, new org.bukkit.attribute.AttributeModifier(
-            new NamespacedKey(plugin, "vest_health"), v.hearts() * 2, org.bukkit.attribute.AttributeModifier.Operation.ADD_NUMBER,
-            org.bukkit.inventory.EquipmentSlotGroup.CHEST));
         meta.getPersistentDataContainer().set(vestKey, PersistentDataType.STRING, v.id());
         meta.getPersistentDataContainer().set(uidKey, PersistentDataType.STRING, UUID.randomUUID().toString());
-        if (meta instanceof Damageable d) { d.setMaxDamage((int) Math.round(v.absorbHearts() * 2)); d.setDamage(0); }
+        if (meta instanceof Damageable d) { d.setMaxDamage(v.shots()); d.setDamage(0); }
         item.setItemMeta(meta);
         return item;
+    }
+
+    // ------------------------------------------------------------------ attachments (0.38)
+
+    public AttachmentType attachment(String id) { return id == null ? null : attachments.get(id.toLowerCase()); }
+    public List<String> attachmentIds() { return new ArrayList<>(attachments.keySet()); }
+    public java.util.Collection<AttachmentType> attachments() { return Collections.unmodifiableCollection(attachments.values()); }
+    public AttachmentType attachmentOf(ItemStack it) {
+        if (it == null || !it.hasItemMeta()) return null;
+        return attachment(it.getItemMeta().getPersistentDataContainer().get(attachmentKey, PersistentDataType.STRING));
+    }
+    /** The attachment model's snap frame {x, y, z (px), r00..r22} from the pack build, or null (then (8,8,8), no rotation). */
+    public double[] attachSnap(String model) { return attachSnap.get(model); }
+    /** The attachment model's own barrel tip {x, y, z} (px), or null. */
+    public double[] attachBarrel(String model) { return attachBarrel.get(model); }
+
+    public ItemStack buildAttachment(AttachmentType a) {
+        ItemStack item = new ItemStack(base());
+        ItemMeta meta = item.getItemMeta();
+        meta.displayName(name(a.name()));
+        List<Component> lore = new ArrayList<>();
+        lore.add(Component.text(a.slot().slot().toUpperCase() + " attachment - /firearms attachments with the gun in hand", NamedTextColor.GRAY).decoration(TextDecoration.ITALIC, false));
+        for (String line : statLines(a)) lore.add(Component.text(line, NamedTextColor.DARK_GRAY).decoration(TextDecoration.ITALIC, false));
+        meta.lore(lore);
+        setModel(meta, a.model());
+        meta.getPersistentDataContainer().set(attachmentKey, PersistentDataType.STRING, a.id());
+        item.setItemMeta(meta);
+        return item;
+    }
+
+    /** "-25 % recoil", "+1 tick to the sights" ... of one attachment. */
+    static List<String> statLines(AttachmentType a) {
+        List<String> out = new ArrayList<>();
+        String[][] keys = {{"recoil", "recoil"}, {"h-recoil", "side recoil"}, {"spread", "spread"}, {"sway", "sway"}, {"volume", "loudness"}};
+        for (String[] k : keys) { double v = a.stat(k[0], 0); if (Math.abs(v) > 1e-9) out.add((v > 0 ? "+" : "-") + Math.round(Math.abs(v) * 100) + " % " + k[1]); }
+        double at = a.stat("aim-ticks", 0); if (Math.abs(at) > 1e-9) out.add((at < 0 ? "faster" : "slower") + " onto the sights (" + (at > 0 ? "+" : "") + Math.round(at) + " ticks)");
+        if (!a.statBool("flash", true)) out.add("no muzzle flash");
+        String sf = a.statString("sound-suffix", ""); if (sf != null && !sf.isEmpty()) out.add("changes the shot sound");
+        return out;
+    }
+
+    /** The attachments mounted on this gun item, by slot (PDC att_<slot> = attachment id). */
+    public Map<WeaponBallisticsOriginSolver.Role, AttachmentType> mounted(ItemStack gun) {
+        Map<WeaponBallisticsOriginSolver.Role, AttachmentType> out = new LinkedHashMap<>();
+        if (gun == null || !gun.hasItemMeta()) return out;
+        var pdc = gun.getItemMeta().getPersistentDataContainer();
+        for (WeaponBallisticsOriginSolver.Role r : WeaponBallisticsOriginSolver.Role.values()) {
+            if (!r.mount()) continue;
+            AttachmentType a = attachment(pdc.get(new NamespacedKey(plugin, "att_" + r.slot()), PersistentDataType.STRING));
+            if (a != null) out.put(r, a);
+        }
+        return out;
+    }
+    /** Mount (or with null: clear) a slot on this gun item. */
+    public void setMounted(ItemStack gun, WeaponBallisticsOriginSolver.Role slot, AttachmentType a) {
+        ItemMeta meta = gun.getItemMeta();
+        if (meta == null || slot == null || !slot.mount()) return;
+        NamespacedKey k = new NamespacedKey(plugin, "att_" + slot.slot());
+        if (a == null) meta.getPersistentDataContainer().remove(k); else meta.getPersistentDataContainer().set(k, PersistentDataType.STRING, a.id());
+        gun.setItemMeta(meta);
+    }
+    /** A short stamp of what is mounted (the rig re-attaches when it changes). */
+    public String mountStamp(ItemStack gun) {
+        StringBuilder sb = new StringBuilder();
+        for (var e : mounted(gun).entrySet()) sb.append(e.getKey().slot()).append('=').append(e.getValue().id()).append(';');
+        return sb.toString();
+    }
+    public AttachmentType.Loadout loadout(ItemStack gun) {
+        Map<WeaponBallisticsOriginSolver.Role, AttachmentType> m = mounted(gun);
+        return m.isEmpty() ? AttachmentType.Loadout.NONE : AttachmentType.Loadout.of(m.values());
+    }
+
+    public HelmetType helmet(String id) { return id == null ? null : helmets.get(id.toLowerCase()); }
+    public List<String> helmetIds() { return new ArrayList<>(helmets.keySet()); }
+    public java.util.Collection<HelmetType> helmets() { return Collections.unmodifiableCollection(helmets.values()); }
+    public HelmetType helmetOf(ItemStack it) {
+        if (it == null || !it.hasItemMeta()) return null;
+        return helmet(it.getItemMeta().getPersistentDataContainer().get(helmetKey, PersistentDataType.STRING));
+    }
+
+    /** A helmet (0.38): the plain base item with the helmet model, made wearable in the head slot by the equippable
+     *  component (no armour texture, so the client draws the item model on the head); durability = hits. */
+    public ItemStack buildHelmet(HelmetType h) {
+        ItemStack item = new ItemStack(base());
+        ItemMeta meta = item.getItemMeta();
+        meta.displayName(name(h.name()));
+        meta.lore(List.of(
+            Component.text(h.bulletproof() ? "Stops head shots of class " + trim(h.ballisticClass()) + " and below" : "Not bulletproof - " + Math.round(h.protection() * 100) + "% less melee / fall damage", NamedTextColor.GRAY).decoration(TextDecoration.ITALIC, false),
+            Component.text(h.shots() + " points before it breaks", NamedTextColor.DARK_GRAY).decoration(TextDecoration.ITALIC, false)));
+        setModel(meta, h.model());
+        meta.setMaxStackSize(1);
+        meta.getPersistentDataContainer().set(helmetKey, PersistentDataType.STRING, h.id());
+        meta.getPersistentDataContainer().set(uidKey, PersistentDataType.STRING, UUID.randomUUID().toString());
+        if (meta instanceof Damageable d) { d.setMaxDamage(h.shots()); d.setDamage(0); }
+        item.setItemMeta(meta);
+        ItemStack eq = component(item, "minecraft:equippable={slot:\"head\",swappable:true,dispensable:true,equip_sound:\"minecraft:item.armor.equip_iron\"}", false);
+        return eq != null ? eq : item;
     }
 
     /** "Damage  ███████░░░ 7.0" - value is a 0..1 fraction of the configured maximum. */
@@ -311,18 +504,6 @@ public final class Registry {
     public ArmorType vestOf(ItemStack it) {
         if (it == null || !it.hasItemMeta()) return null;
         return vest(it.getItemMeta().getPersistentDataContainer().get(vestKey, PersistentDataType.STRING));
-    }
-
-    /** Soak `halfHearts` of damage into the vest's durability. Returns true if it broke (caller removes it). */
-    public boolean damageVest(ItemStack it, double halfHearts) {
-        ItemMeta meta = it.getItemMeta();
-        if (!(meta instanceof Damageable d)) return false;
-        int max = d.hasMaxDamage() ? d.getMaxDamage() : 80;
-        int dmg = d.getDamage() + (int) Math.ceil(halfHearts);
-        if (dmg >= max) return true;
-        d.setDamage(dmg);
-        it.setItemMeta(meta);
-        return false;
     }
 
     /** [frames, frameTicks] of a model's clip ("fire", "reload", "equip", "pump"), or null if none generated. */
@@ -431,6 +612,13 @@ public final class Registry {
         int[] a = frameStarts.getOrDefault(model, Map.of()).get(clip);
         int[] n = anim(model, clip);
         return a != null && n != null && a.length == n[0] ? a : null;
+    }
+
+    private final java.util.Set<String> soundEvents = new java.util.HashSet<>();
+    /** Does the pack have this sound event ("firearms:x" or "x")? Files under models/ and the variants the pack rendered. */
+    public boolean hasSound(String id) {
+        if (id == null || id.isEmpty()) return false;
+        return soundEvents.contains(id.startsWith("firearms:") ? id : "firearms:" + id);
     }
 
     /** A sound dropped next to the model: models/sounds/<model>_<suffix>.ogg -> "firearms:<model>_<suffix>", or null. */
@@ -543,6 +731,17 @@ public final class Registry {
         if (meta instanceof org.bukkit.inventory.meta.CrossbowMeta cb) cb.addChargedProjectile(new ItemStack(Material.ARROW));   // "charged" = aiming pose
         meta.displayName(name(gun.name()));
         List<Component> lore = new ArrayList<>();
+        if (gun.isFlashlight()) {
+            lore.add(Component.text("Left-click: light on / off", NamedTextColor.GRAY).decoration(TextDecoration.ITALIC, false));
+            lore.add(Component.text("F = inspect", NamedTextColor.DARK_GRAY).decoration(TextDecoration.ITALIC, false));
+            meta.lore(lore);
+            setModel(meta, gun.model());
+            var pd = meta.getPersistentDataContainer();
+            pd.set(gunKey, PersistentDataType.STRING, gun.id());
+            pd.set(uidKey, PersistentDataType.STRING, UUID.randomUUID().toString());
+            item.setItemMeta(meta);
+            return components(item);
+        }
         lore.add(Component.text(gun.auto() ? "AUTO - hold left-click" : "SEMI - one shot per click", NamedTextColor.GRAY).decoration(TextDecoration.ITALIC, false));
         lore.add(Component.text(gun.usesMag() ? "Magazine: " + gun.magId() : "Loads " + gun.ammoId() + " one by one", NamedTextColor.DARK_GRAY).decoration(TextDecoration.ITALIC, false));
         // Stat sheet on a 0-10 scale (10 = the configured maximum, config stats.max.*), so guns are comparable at a glance.

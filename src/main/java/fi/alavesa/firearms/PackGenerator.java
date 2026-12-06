@@ -80,7 +80,9 @@ public final class PackGenerator {
         final List<String> locatorNames = new ArrayList<>(); final List<Integer> locatorRoles = new ArrayList<>(); final List<double[]> locatorData = new ArrayList<>();
     }
     /** Clip keys the plugin can play; animations mapping to anything else are not baked (anim.bake-unknown: true bakes them anyway). */
-    private static final java.util.Set<String> KNOWN_CLIPS = java.util.Set.of("fire", "reload", "equip", "pump", "inspect", "aim", "unpin", "throw");
+    private static final java.util.Set<String> KNOWN_CLIPS = java.util.Set.of("fire", "reload", "equip", "pump", "inspect", "aim", "unpin", "throw", "walk", "run", "idle");
+    /** 0.38: cmd strings whose items-file case carries the rig marker tint (the shield's rig copy). */
+    private final java.util.Set<String> rigMarked = new LinkedHashSet<>();
     private final Map<String, Map<String, String>> clipNameIndex = new LinkedHashMap<>();   // model -> clip key -> animation name
     private final Map<String, Map<String, List<String>>> clipSoundIndex = new LinkedHashMap<>();
     private int frames = 0, placeholders = 0, models = 0;
@@ -99,6 +101,9 @@ public final class PackGenerator {
     private final Map<String, List<List<Object[]>>> compositeParts = new LinkedHashMap<>();
     private final Map<String, List<String>> soundEvents = new LinkedHashMap<>();// sound event -> files
     private GunType currentGun;
+    private String currentKind = "gun";                                          // 0.38: what modelInner is converting (gun, shield, attachment ...)
+    /** 0.38: attachment model -> its snap frame {x, y, z (px), r00..r22} and barrel tip {x, y, z} (px), for anim-index.yml. */
+    private final Map<String, double[]> attachSnapIndex = new LinkedHashMap<>(), attachBarrelIndex = new LinkedHashMap<>();
     /** Animation channel signs relative to the rest pose for the CURRENT file: Blockbench 4.x files keep keyframes in the
      *  Bedrock convention (rotation X,Y and position X inverted vs. the group's rest values); Blockbench 5 files do not. */
     private double[] animRotSign = {1, 1, 1}, animPosSign = {1, 1, 1};
@@ -135,7 +140,11 @@ public final class PackGenerator {
         Set<String> casingModels = new LinkedHashSet<>();
         for (GunType g : registry.guns()) { String c = registry.casingModel(g); if (c != null) casingModels.add(c); }
         for (String c : casingModels) model(dir, c, "casing", done);
+        for (ShieldType sh : registry.shields()) model(dir, sh.model(), "shield", done);   // 0.38
+        for (HelmetType hm : registry.helmets()) model(dir, hm.model(), "helmet", done);   // 0.38
+        for (AttachmentType at : registry.attachments()) model(dir, at.model(), "attachment", done);   // 0.38
         if (plugin.getConfig().getBoolean("pack.standalone-models", true)) standaloneModels(dir, done);
+        rigVariants();
         long tModels = System.currentTimeMillis() - t0;
         currentName = null;   // everything below is shared (items file, textures, sounds) - not one model's size
         files.put("assets/" + NS + "/textures/item/arm_pixel.png", whitePng());
@@ -159,7 +168,13 @@ public final class PackGenerator {
             soundEvents.computeIfAbsent(event, x -> new ArrayList<>());
             if (!soundEvents.get(event).contains(spath)) soundEvents.get(event).add(spath);
         }
+        reverbVariants(dir, oggs);   // 0.38: <name>_reverb for every gun sound without one (ffmpeg), for Acoustics
         if (!oggs.isEmpty()) report.add("sounds in the pack (use as firearms:<name> in guns.yml, keyframes or code): " + soundEvents.keySet());
+        if (!dryRun) {
+            YamlConfiguration si = new YamlConfiguration();
+            si.set("events", new ArrayList<>(soundEvents.keySet()));
+            try { si.save(new File(dir, "sounds-index.yml")); } catch (IOException ex) { warnings.add("could not write models/sounds-index.yml: " + ex.getMessage()); }
+        }
         if (!soundEvents.isEmpty()) {
             JsonObject sj = new JsonObject();
             for (var e : soundEvents.entrySet()) {
@@ -206,6 +221,8 @@ public final class PackGenerator {
         }
         if (reusedWrappersTotal > 0 || heldFrames > 0) report.add("frames: " + reusedWrappersTotal + " part pose(s) shared between frames (one file per distinct pose), " + heldFrames + " sampled frame(s) identical to the previous one held instead of written");
         for (var fx : FlashPostFx.files().entrySet()) putBytes(fx.getKey(), fx.getValue());   // the flashbang's post effects
+        for (var fx : FlashlightPostFx.files(plugin.getConfig().getDouble("flashlight.post.dark", 0.35), plugin.getConfig().getDouble("flashlight.post.warm", 1.0),
+            plugin.getConfig().getDouble("flashlight.post.radius", 0.45), plugin.getConfig().getDouble("flashlight.post.soft", 0.55)).entrySet()) putBytes(fx.getKey(), fx.getValue());   // 0.38: the flashlight's
         report.add("flashbang: post effects " + NS + ":flash_1.." + FlashPostFx.LEVELS + " (post shader, no core shader)");
         // 0.36: the viewmodel core shader (depth partition + view-bob removal for the rig) and, for hold.mode: shell, the
         // lines shader that hides the envelope's outline. Both glslang-validated for every define set the client uses.
@@ -254,6 +271,8 @@ public final class PackGenerator {
         for (var e : skinOrder.entrySet()) { idx.set(e.getKey() + ".skin-classic", e.getValue()[0]); idx.set(e.getKey() + ".skin-slim", e.getValue()[1]); }
         for (String g : displayGuns) idx.set(g + ".display", true);
         for (var e : casingFromModel.entrySet()) idx.set(e.getKey() + ".casing-model", e.getValue());
+        for (var e : attachSnapIndex.entrySet()) { List<Double> l = new ArrayList<>(); for (double v : e.getValue()) l.add(Math.round(v * 10000) / 10000.0); idx.set(e.getKey() + ".attach", l); }
+        for (var e : attachBarrelIndex.entrySet()) { List<Double> l = new ArrayList<>(); for (double v : e.getValue()) l.add(Math.round(v * 10000) / 10000.0); idx.set(e.getKey() + ".attach-barrel", l); }
         List<String> dedup = new ArrayList<>(new LinkedHashSet<>(warnings));   // the same cube is baked per variant
         warnings.clear(); warnings.addAll(dedup);
         File zip = new File(plugin.getDataFolder(), "Firearms-pack.zip");
@@ -426,6 +445,17 @@ public final class PackGenerator {
                 String problem = caseProblem(c);
                 if (problem != null) { written.remove(e.getKey()); warnings.add("case '" + e.getKey() + "' left out of the items file: " + problem); continue; }
                 report.add(base + ": \"" + e.getKey() + "\" -> display rig (empty in first person), rest pose elsewhere");
+                cases.add(c);
+                continue;
+            }
+            if (rigMarked.contains(e.getKey())) {
+                // 0.38: the shield's rig copy - every face tint 0 = the rig marker, so the shader keeps it in the rig's depth slice
+                c.add("model", tinted(e.getValue(), 0));
+                JsonArray ta = new JsonArray();
+                ta.add(dyeTint(CoreShaders.MARK_RIG));
+                c.getAsJsonObject("model").add("tints", ta);
+                String problem = caseProblem(c);
+                if (problem != null) { written.remove(e.getKey()); warnings.add("case '" + e.getKey() + "' left out of the items file: " + problem); continue; }
                 cases.add(c);
                 continue;
             }
@@ -759,6 +789,7 @@ public final class PackGenerator {
     private void modelInner(File dir, String name, String kind, Set<String> done) throws IOException {
         currentGun = null;
         currentName = name;
+        currentKind = kind;
         if (kind.equals("gun")) for (GunType g : registry.guns()) if (g.model().equals(name)) { currentGun = g; break; }
         File bb = new File(dir, name + ".bbmodel");
         if (bb.exists()) {
@@ -780,6 +811,48 @@ public final class PackGenerator {
         }
         placeholder(dir, name, kind);
         placeholders++;
+    }
+
+    /**
+     * 0.38: the rig copies. A shield is drawn twice: as the off-hand item (vanilla, third person; its vanilla LEFT-hand
+     * first-person transform is zeroed so the client's own hand draws nothing) and by the rig in first person, from a copy
+     * of the model ({@code <cmd>__rig}) whose faces all carry tint 0 - the items-file case gives that tint the rig marker
+     * alpha (254), so the pack's item shader puts the shield into the same front depth slice as the gun's parts and the
+     * shield, being nearer, hides the gun behind it; a display-context transform is dropped from the copy (an item display
+     * in FIXED context would apply it).
+     */
+    private void rigVariants() {
+        boolean hideLeft = plugin.getConfig().getBoolean("shield.hide-vanilla-first-person", true);
+        for (var e : new ArrayList<>(cmdToModel.entrySet())) {
+            String kind = cmdKind.get(e.getKey());
+            if (!"shield".equals(kind) && !"attachment".equals(kind)) continue;
+            String path = e.getValue(), src = "assets/" + NS + "/models/item/" + path + ".json";
+            byte[] bytes = files.get(src);
+            if (bytes == null) continue;
+            JsonObject m;
+            try { m = JsonParser.parseString(new String(bytes, StandardCharsets.UTF_8)).getAsJsonObject(); } catch (Exception ex) { continue; }
+            if (hideLeft && "shield".equals(kind)) {
+                JsonObject disp = m.has("display") && m.get("display").isJsonObject() ? m.getAsJsonObject("display") : new JsonObject();
+                JsonObject t = disp.has("firstperson_lefthand") && disp.get("firstperson_lefthand").isJsonObject() ? disp.getAsJsonObject("firstperson_lefthand") : new JsonObject();
+                if (!t.has("rotation")) t.add("rotation", arr(0, 0, 0));
+                if (!t.has("translation")) t.add("translation", arr(0, 0, 0));
+                t.add("scale", arr(0, 0, 0));
+                disp.add("firstperson_lefthand", t);
+                m.add("display", disp);
+                files.put(src, GSON.toJson(m).getBytes(StandardCharsets.UTF_8));
+            }
+            JsonObject rig = m.deepCopy();
+            rig.remove("display");
+            if (!rig.has("elements") || !rig.get("elements").isJsonArray()) { warnings.add(e.getKey() + ": the shield model has no elements of its own - no rig copy, the first-person shield will not show"); continue; }
+            for (JsonElement el : rig.getAsJsonArray("elements")) {
+                if (!el.isJsonObject() || !el.getAsJsonObject().has("faces")) continue;
+                for (var fe : el.getAsJsonObject().getAsJsonObject("faces").entrySet()) if (fe.getValue().isJsonObject()) fe.getValue().getAsJsonObject().addProperty("tintindex", 0);
+            }
+            put("assets/" + NS + "/models/item/" + path + "__rig.json", GSON.toJson(rig));
+            cmdToModel.put(e.getKey() + "__rig", path + "__rig");
+            cmdKind.put(e.getKey() + "__rig", kind);
+            rigMarked.add(e.getKey() + "__rig");
+        }
     }
 
     /** Models nobody's config names (0.33): every .bbmodel or Blockbench "Java item" .json in a SUBFOLDER of models/
@@ -809,6 +882,50 @@ public final class PackGenerator {
             if (cmdToModel.containsKey(name)) added.add(name);
         }
         if (!added.isEmpty()) report.add("standalone models (custom_model_data string = path, Registry#modelItem): " + added);
+    }
+
+    /**
+     * 0.38: the reverb variants. For every sound under models/ that is not itself a {@code _reverb} and has no
+     * {@code <name>_reverb.ogg} of its own, a room version is rendered with ffmpeg (when the server has it on the PATH and
+     * acoustics.generate-reverb is on): a few early reflections and a short tail (aecho) with the top rolled off, the way a
+     * shot sounds between walls. Rendered files are cached in plugins/Firearms/cache/reverb/ and re-rendered when the source
+     * changes. Acoustics plays the variant indoors.
+     */
+    private void reverbVariants(File dir, List<File> oggs) {
+        if (!plugin.getConfig().getBoolean("acoustics.generate-reverb", true) || oggs.isEmpty()) return;
+        String ffmpeg = plugin.getConfig().getString("acoustics.ffmpeg", "ffmpeg");
+        File cache = new File(new File(plugin.getDataFolder(), "cache"), "reverb");
+        cache.mkdirs();
+        String filter = plugin.getConfig().getString("acoustics.reverb-filter", "aecho=0.7:0.6:35|70|120|200:0.5|0.35|0.25|0.15,lowpass=f=5500,volume=1.05");
+        int made = 0, cached = 0; boolean missing = false;
+        for (File ogg : oggs) {
+            String rel = dir.toPath().relativize(ogg.toPath()).toString().replace(File.separatorChar, '/');
+            rel = rel.substring(0, rel.length() - 4).toLowerCase(Locale.ROOT);
+            if (rel.startsWith("sounds/")) rel = rel.substring(7);
+            String spath = String.join("/", java.util.Arrays.stream(rel.split("/")).map(x -> x.replaceAll("[^a-z0-9_]", "_")).toList());
+            if (spath.endsWith("_reverb")) continue;
+            String event = spath.replace('/', '.') + "_reverb";
+            if (soundEvents.containsKey(event)) continue;                // the artist made one
+            File out = new File(cache, spath.replace('/', '_') + "_reverb.ogg");
+            if (!out.isFile() || out.lastModified() < ogg.lastModified()) {
+                if (dryRun) continue;
+                try {
+                    Process pr = new ProcessBuilder(ffmpeg, "-y", "-loglevel", "error", "-i", ogg.getAbsolutePath(), "-af", filter, "-c:a", "libvorbis", "-q:a", "5", out.getAbsolutePath()).redirectErrorStream(true).start();
+                    String log = new String(pr.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+                    if (!pr.waitFor(40, java.util.concurrent.TimeUnit.SECONDS)) { pr.destroyForcibly(); warnings.add("reverb: ffmpeg timed out on " + ogg.getName()); continue; }
+                    if (pr.exitValue() != 0 || !out.isFile()) { warnings.add("reverb: ffmpeg failed on " + ogg.getName() + (log.isBlank() ? "" : ": " + log.trim())); out.delete(); continue; }
+                    made++;
+                } catch (java.io.IOException ex) {
+                    if (!missing) { missing = true; notes.add("reverb variants not rendered: " + ffmpeg + " is not available on this server (" + ex.getMessage() + "). Install ffmpeg, or drop <sound>_reverb.ogg files next to the originals."); }
+                    continue;
+                } catch (InterruptedException ex) { Thread.currentThread().interrupt(); return; }
+            } else cached++;
+            try {
+                files.put("assets/" + NS + "/sounds/" + spath + "_reverb.ogg", Files.readAllBytes(out.toPath()));
+                soundEvents.computeIfAbsent(event, x -> new ArrayList<>()).add(spath + "_reverb");
+            } catch (IOException ex) { warnings.add("reverb: could not read " + out.getName()); }
+        }
+        if (made + cached > 0) report.add("reverb variants (played indoors, Acoustics): " + made + " rendered now, " + cached + " from the cache");
     }
 
     /** A Blockbench "Java Block/Item" export: copied with its textures, which are looked up as <name>.png NEXT to the
@@ -911,6 +1028,24 @@ public final class PackGenerator {
                 tex.addProperty("0", "minecraft:block/gold_block");
                 tex.addProperty("particle", "minecraft:block/gold_block");
                 elements.add(cube(new double[]{7, 5, 7.5}, new double[]{9, 11, 8.5}, "#0", new double[]{0, 0, 2, 6}, null));
+            }
+            case "attachment" -> {   // 0.38: a short tube around the centre until the real .bbmodel arrives
+                tex.addProperty("0", "minecraft:block/polished_blackstone");
+                tex.addProperty("particle", "minecraft:block/polished_blackstone");
+                elements.add(cube(new double[]{6.5, 6.5, 4}, new double[]{9.5, 9.5, 12}, "#0", new double[]{0, 0, 3, 8}, null));
+            }
+            case "helmet" -> {   // 0.38: a dome on the head until the real .bbmodel arrives (Display > Head places a real one)
+                tex.addProperty("0", "minecraft:block/polished_blackstone");
+                tex.addProperty("particle", "minecraft:block/polished_blackstone");
+                elements.add(cube(new double[]{3.5, 7.5, 3.5}, new double[]{12.5, 13, 12.5}, "#0", new double[]{0, 0, 9, 6}, null));
+                elements.add(cube(new double[]{3, 7, 2}, new double[]{13, 8.5, 13}, "#0", new double[]{0, 6, 10, 8}, null));
+            }
+            case "shield" -> {   // 0.38: a plain board with a handle, 12 x 20 px, until the real .bbmodel arrives
+                tex.addProperty("0", "minecraft:block/iron_block");
+                tex.addProperty("1", "minecraft:block/polished_blackstone");
+                tex.addProperty("particle", "minecraft:block/iron_block");
+                elements.add(cube(new double[]{2, -2, 7.5}, new double[]{14, 18, 8.5}, "#0", new double[]{0, 0, 12, 16}, null));
+                elements.add(cube(new double[]{7, 6, 8.5}, new double[]{9, 10, 10.5}, "#1", new double[]{0, 0, 2, 4}, null));
             }
             default -> {
                 tex.addProperty("0", "minecraft:block/polished_blackstone");
@@ -1164,6 +1299,7 @@ public final class PackGenerator {
     private static final class Cube {
         String uuid, name = ""; double[] from, to, origin = {0, 0, 0}, rotation = {0, 0, 0}; double inflate = 0; JsonObject faces; Bone bone;
         boolean flash;   // a muzzle-flash cube modelled in the .bbmodel: hidden except on the flash frames
+        boolean beam, lens;   // 0.38 flashlight: the beam cone (shown, full bright, only while the light is on) / the lens (full bright while on)
         boolean casing;  // the brass modelled in the .bbmodel (0.37): compiled into the gun's own casing model, left out of the rig
         int tint = -1;   // >= 0: a skin pixel quad (hands) - face texture #skin, this tint index
         boolean mirror, boxUv; double[] uvOffset = {0, 0};
@@ -1397,6 +1533,14 @@ public final class PackGenerator {
             if (fl) flashCubes++;
         }
         if (flashCubes > 0) report.add(name + ": muzzle flash taken from the model (" + flashCubes + " cube(s) named flash)");
+        int beamCubes = 0, lensCubes = 0;
+        for (Cube c : cubes.values()) {
+            boolean bm = isBeamName(c.name), ln = isLensName(c.name);
+            for (Bone w = c.bone; w != null && !bm && !ln; w = w.parent) { bm = isBeamName(w.name); ln = !bm && isLensName(w.name); }
+            c.beam = bm && !c.flash; c.lens = ln && !bm && !c.flash;
+            if (c.beam) beamCubes++; if (c.lens) lensCubes++;
+        }
+        if (beamCubes + lensCubes > 0) report.add(name + ": flashlight parts - " + beamCubes + " beam cube(s) (shown while on, full bright), " + lensCubes + " lens cube(s) (full bright while on)");
         // --- 0.37: the brass modelled inside the gun (a bone / cubes named shell_casing, bullet_casing, casing, shell...)
         // becomes the gun's own casing item and is left out of the rig; the barrel / shell_eject reference points come from
         // the file's locators (or an empty bone of that name, as gun packs made for other systems have)
@@ -1557,6 +1701,18 @@ public final class PackGenerator {
         final double S = scale; final double[] SH = shift;
         for (Cube c : cubes.values()) { c.from = fit(c.from, S, SH); c.to = fit(c.to, S, SH); c.origin = fit(c.origin, S, SH); }
         for (Bone b : bones.values()) b.origin = fit(b.origin, S, SH);
+        for (var l : locators) if (!l.fromBone) l.position = fit(l.position, S, SH);   // 0.38: locators scale and shift with the model too (bone ones already did)
+        // 0.38: an attachment model: its snap frame (the `attach` locator, or an empty bone of that name) and its own
+        // barrel tip, both at rest in model pixels, go to anim-index.yml for the rig to snap it onto the weapon's mount
+        if ("attachment".equals(currentKind)) {
+            BBModelLocatorAndVFXCompiler.Locator snapL = null, tipL = null;
+            for (var l : locators) { if (snapL == null && l.role == WeaponBallisticsOriginSolver.Role.ATTACH) snapL = l; if (tipL == null && l.role == WeaponBallisticsOriginSolver.Role.BARREL) tipL = l; }
+            double[] snap = snapL == null ? new double[]{8, 8, 8, 1, 0, 0, 0, 1, 0, 0, 0, 1} : restFrame(snapL, bones);
+            attachSnapIndex.put(name, snap);
+            if (tipL != null) { double[] t = restFrame(tipL, bones); attachBarrelIndex.put(name, new double[]{t[0], t[1], t[2]}); }
+            if (snapL == null) warnings.add(name + ": no `attach` locator in the attachment model - it is snapped onto the weapon by its centre (8,8,8); add a locator named attach at the connection point");
+            report.add(name + ": attachment - snap " + (snapL == null ? "(centre)" : snapL.name + " [" + r1(snap[0]) + ", " + r1(snap[1]) + ", " + r1(snap[2]) + "]") + (tipL != null ? ", own barrel tip " + tipL.name : ""));
+        }
 
         // --- display
         JsonObject display = root.has("display") ? displayFrom(root.getAsJsonObject("display"), 1.0 / scale) : defaultDisplay(1.0 / scale);
@@ -1719,10 +1875,10 @@ public final class PackGenerator {
         List<Double> el = plugin.getConfig().getDoubleList("casings.eject-local");
         double[] ejectLocal = el != null && el.size() == 3 ? new double[]{el.get(0), el.get(1), el.get(2)} : new double[]{1, 0.6, -0.2};
         for (var l : locators) {
-            if (l.role == null) continue;
+            if (l.role == null || l.role == WeaponBallisticsOriginSolver.Role.ATTACH) continue;
             Bone b = l.parentUuid == null ? null : bones.get(l.parentUuid);
             double[] f = BBModelLocatorAndVFXCompiler.localForward(l.rotation, l.role, ejectLocal);
-            dp.locatorNames.add(l.name); dp.locatorRoles.add(l.role.ordinal()); dp.locatorData.add(comp.locatorInPart(b, l.position, f));
+            dp.locatorNames.add(l.name); dp.locatorRoles.add(l.role.ordinal()); dp.locatorData.add(comp.locatorInPart(b, l.position, f, l.rotation));
         }
         for (CompositeModel.Part part : comp.parts) {
             comp.writeGeometry(part);
@@ -1762,7 +1918,7 @@ public final class PackGenerator {
         File f = new File(dir, "poses.bin");
         if (displayPoses.isEmpty()) { f.delete(); return; }
         try (java.io.DataOutputStream out = new java.io.DataOutputStream(new java.io.BufferedOutputStream(new java.io.FileOutputStream(f), 1 << 16))) {
-            out.writeUTF("FPOSES2");
+            out.writeUTF("FPOSES3");
             out.writeInt(displayPoses.size());
             for (var e : displayPoses.entrySet()) {
                 DisplayPoses dp = e.getValue();
@@ -1773,13 +1929,13 @@ public final class PackGenerator {
                 writeFrame(out, dp.rest);
                 out.writeInt(dp.clips.size());
                 for (var c : dp.clips.entrySet()) { out.writeUTF(c.getKey()); out.writeInt(c.getValue().size()); for (float[][] fr : c.getValue()) writeFrame(out, fr); }
-                // FPOSES2: the locators
+                // FPOSES2: the locators; FPOSES3 (0.38) adds the locator's rotation in part space (9 values)
                 out.writeInt(dp.locatorNames.size());
                 for (int i = 0; i < dp.locatorNames.size(); i++) {
                     out.writeUTF(dp.locatorNames.get(i)); out.writeByte(dp.locatorRoles.get(i));
                     double[] d = dp.locatorData.get(i);
                     out.writeInt((int) d[0]);
-                    for (int k = 1; k < 7; k++) out.writeDouble(d[k]);
+                    for (int k = 1; k < 16; k++) out.writeDouble(k < d.length ? d[k] : (k == 7 || k == 11 || k == 15 ? 1 : 0));
                 }
             }
         }
@@ -1975,6 +2131,18 @@ public final class PackGenerator {
         handTints.put(cmd, new int[]{ nc, ns });
     }
 
+    /** 0.38 flashlight: a bone / cube named beam, light_cone, cone, light_beam, ray ... is the beam, drawn only while the light is on. */
+    static boolean isBeamName(String n) {
+        if (n == null) return false;
+        String l = n.toLowerCase(Locale.ROOT).replace("_", "").replace(" ", "");
+        return l.contains("beam") || l.contains("lightcone") || l.equals("cone") || l.startsWith("cone") || l.contains("lightray");
+    }
+    /** 0.38 flashlight: a bone / cube named lens, bulb, reflector, lamp_glass, emitter ... is lit (full bright) while the light is on. */
+    static boolean isLensName(String n) {
+        if (n == null) return false;
+        String l = n.toLowerCase(Locale.ROOT).replace("_", "").replace(" ", "");
+        return l.contains("lens") || l.contains("bulb") || l.contains("reflector") || l.contains("lampglass") || l.contains("emitter") || l.equals("light") || l.equals("lamp");
+    }
     private static boolean isFlashName(String n) {
         if (n == null) return false;
         String l = n.toLowerCase(Locale.ROOT).replace("_", "").replace(" ", "");
@@ -1983,6 +2151,9 @@ public final class PackGenerator {
 
     private static final Map<String, List<String>> DEFAULT_NAMES = new LinkedHashMap<>();
     static {
+        DEFAULT_NAMES.put("walk", List.of("walk", "walking", "move"));
+        DEFAULT_NAMES.put("run", List.of("run", "running", "sprint"));
+        DEFAULT_NAMES.put("idle", List.of("idle", "breathe", "breathing"));
         DEFAULT_NAMES.put("unpin", List.of("unpin", "pin", "arm"));
         DEFAULT_NAMES.put("throw", List.of("throw", "toss", "lob"));
         DEFAULT_NAMES.put("fire", List.of("fire", "shoot", "shot", "recoil"));
@@ -2073,6 +2244,25 @@ public final class PackGenerator {
         }
         return out;
     }
+
+    /** A locator's rest frame in model pixels: {x, y, z, r00..r22} through its parent bones' rest rotations (0.38). */
+    private static double[] restFrame(BBModelLocatorAndVFXCompiler.Locator l, Map<String, Bone> bones) {
+        Bone b = l.parentUuid == null ? null : bones.get(l.parentUuid);
+        double[][] W = boneRest(b);
+        double[] P = apply(W, l.position);
+        double[][] R = mul(W, rotZYX(l.rotation));
+        double[] out = new double[12];
+        out[0] = P[0]; out[1] = P[1]; out[2] = P[2];
+        for (int row = 0; row < 3; row++) for (int col = 0; col < 3; col++) out[3 + row * 3 + col] = R[row][col];
+        return out;
+    }
+    /** The rest-pose world matrix of a bone chain (no animation): T(origin) R(rot) T(-origin) up the parents. */
+    private static double[][] boneRest(Bone b) {
+        if (b == null) return identity();
+        double[][] local = mul(mul(translate(b.origin[0], b.origin[1], b.origin[2]), rotZYX(b.rotation)), translate(-b.origin[0], -b.origin[1], -b.origin[2]));
+        return b.parent == null ? local : mul(boneRest(b.parent), local);
+    }
+    private static String r1(double v) { return String.valueOf(Math.round(v * 100) / 100.0); }
 
     private static double[] fit(double[] v, double s, double[] sh) {
         return new double[]{ v[0] * s + sh[0], v[1] * s + sh[1], v[2] * s + sh[2] };
@@ -2423,7 +2613,7 @@ public final class PackGenerator {
          *  (none, or one axis at a 22.5 step); a display part holds the cubes that share one other rotation, carried by
          *  the part's display transform - no axis permutation, no face remapping, no rounding. */
         final class Part {
-            Bone bone; String suffix; int variant;           // 0 plain, 1 classic hand, 2 slim hand, 3 flash (model), 4 generated flash
+            Bone bone; String suffix; int variant;           // 0 plain, 1 classic hand, 2 slim hand, 3 flash (model), 4 generated flash, 5 beam (0.38), 6 lens
             List<Cube> cubes = new ArrayList<>(); double k = 1; List<Integer> tints = new ArrayList<>(); boolean written;
             double[] pivot;                                  // the part's rotation pivot (owner bone origin, or the first cube's origin in owner space)
             int faces;                                       // faces actually written: what the client bakes for every pose of this part
@@ -2479,7 +2669,7 @@ public final class PackGenerator {
                 double[] ea = unitScale ? CubeMath.plainAxisAngle(B3) : null;
                 if (c.tint >= 0 || ea != null) {
                     // bone part: an element with its own rotation origin oe = o and box shifted by R^-1 (t - o) + o
-                    Part[] arr = byBone.computeIfAbsent(owner, x -> new Part[4]);
+                    Part[] arr = byBone.computeIfAbsent(owner, x -> new Part[7]);
                     if (arr[variant] == null) { arr[variant] = new Part(); arr[variant].bone = owner; arr[variant].variant = variant; arr[variant].pivot = owner.origin.clone(); }
                     Part bp = arr[variant];
                     bp.cubes.add(c);
@@ -2508,18 +2698,18 @@ public final class PackGenerator {
                 double[] bd = solve3(B3, d);
                 dp.shift.put(c, new double[]{ bd[0] + P[0], bd[1] + P[1], bd[2] + P[2] });
             };
-            for (Cube c : all.values()) if (c.tint < 0) add.accept(c, c.flash ? 3 : 0);      // plain cubes (+ model flash)
+            for (Cube c : all.values()) if (c.tint < 0) add.accept(c, c.flash ? 3 : c.beam ? 5 : c.lens ? 6 : 0);      // plain cubes (+ model flash, beam, lens)
             if (hands) {
                 for (Cube c : classic.values()) if (c.tint >= 0) add.accept(c, 1);
                 if (slim) for (Cube c : slimCubes.values()) if (c.tint >= 0) add.accept(c, 2);
             }
             int bi = 0;
             for (var e : byBone.entrySet()) {
-                for (Part part : e.getValue()) if (part != null) { part.suffix = bi + (part.variant == 1 ? "h" : part.variant == 2 ? "s" : part.variant == 3 ? "f" : ""); parts.add(part); boneParts++; }
+                for (Part part : e.getValue()) if (part != null) { part.suffix = bi + (part.variant == 1 ? "h" : part.variant == 2 ? "s" : part.variant == 3 ? "f" : part.variant == 5 ? "b" : part.variant == 6 ? "l" : ""); parts.add(part); boneParts++; }
                 bi++;
             }
             int si = 0;
-            for (Part dp : byRotation.values()) { dp.suffix = "c" + (si++) + (dp.variant == 3 ? "f" : ""); parts.add(dp); displayParts++; }
+            for (Part dp : byRotation.values()) { dp.suffix = "c" + (si++) + (dp.variant == 3 ? "f" : dp.variant == 5 ? "b" : dp.variant == 6 ? "l" : ""); parts.add(dp); displayParts++; }
             groupNames.addAll(namesSeen);
             if (flashAt != null && parts.stream().noneMatch(pt -> pt.variant == 3)) {   // generated flash cube as its own part
                 Part fp = new Part(); fp.bone = root; fp.variant = 4; fp.suffix = "flash"; fp.pivot = root.origin.clone();
@@ -2544,7 +2734,10 @@ public final class PackGenerator {
          * bone part (its space IS the owner's local space); a display part's own rotation is undone. `p` is the locator's
          * position in its bone's frame (Blockbench model px), `f` its forward there.
          */
-        double[] locatorInPart(Bone b, double[] p, double[] f) {
+        double[] locatorInPart(Bone b, double[] p, double[] f) { return locatorInPart(b, p, f, new double[]{0, 0, 0}); }
+        /** {part index (-1 = static), q (3, part px), forward (3), rotation (9, row-major, 0.38)} of a locator in the frame of
+         *  the rig part that carries it. */
+        double[] locatorInPart(Bone b, double[] p, double[] f, double[] rotDeg) {
             Map<Bone, double[][]> cache = new HashMap<>();
             Bone owner = b == null ? root : b;
             while (owner != root && owner != null && !animated.contains(owner.uuid)) owner = owner.parent;
@@ -2556,7 +2749,14 @@ public final class PackGenerator {
             double[][] T = idx < 0 ? A : mul(invertAffine(parts.get(idx).extra), A);
             double[] q = apply(T, p);
             double[] fd = BBModelLocatorAndVFXCompiler.normalise(BBModelLocatorAndVFXCompiler.linear(T, f));
-            return new double[]{idx, q[0], q[1], q[2], fd[0], fd[1], fd[2]};
+            double[][] R = mul(T, rotZYX(rotDeg));
+            double[] out = new double[16];
+            out[0] = idx; out[1] = q[0]; out[2] = q[1]; out[3] = q[2]; out[4] = fd[0]; out[5] = fd[1]; out[6] = fd[2];
+            for (int col = 0; col < 3; col++) {   // columns normalised: the frame's rotation without the part's scale
+                double len = Math.sqrt(R[0][col]*R[0][col] + R[1][col]*R[1][col] + R[2][col]*R[2][col]);
+                for (int row = 0; row < 3; row++) out[7 + row * 3 + col] = len < 1e-9 ? (row == col ? 1 : 0) : R[row][col] / len;
+            }
+            return out;
         }
 
         /** Every part's world matrix (gun px, 3x4 as 12 floats) at this pose, null = hidden (scaled away, or a flash

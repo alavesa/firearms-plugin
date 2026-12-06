@@ -263,3 +263,25 @@ Is this what CounterMine does? Nothing public says how CounterMine 2 animates it
 needs no mods but also offers an "optional mod pack". Display entities are the only vanilla mechanism that gives
 interpolated motion, so if their first person is smooth on an unmodded client, it is this or a frame rate the
 client cannot show. Both of Firearms' modes are available per gun, so the team can compare.
+
+## Loops, flashlights, shields, attachments (0.38)
+
+- **Loop clips.** Animations named `walk` / `walking` / `move`, `run` / `running` / `sprint` and `idle` / `breathe` loop on
+  their own on the rig: run while sprinting, walk while moving, idle while standing still. Any other clip (fire, reload,
+  inspect, equip) interrupts them and they resume afterwards; they do not play on the sights. `anim.loops: false` turns them
+  off. Works for every gun and for flashlights.
+- **Flashlights** (`guns.yml kind: flashlight`) are converted like guns. Extra bone names: `beam` / `light_cone` / `cone` =
+  the beam cone, shown only while the light is on, full bright (make it a translucent texture); `lens` / `bulb` / `reflector`
+  / `emitter` = lit full bright while on. A `barrel` locator says where the beam leaves.
+- **Shields** (`shields.yml`) are plain static models (`models/shields/<x>.bbmodel`, no animations needed), drawn by the rig in
+  view space from the poses in shields.yml and as the off-hand item in third person (Display > Third person left hand). The
+  first-person left-hand transform of the model is zeroed by the pack: the rig draws it instead.
+- **Attachment mounts on a weapon.** Put a Blockbench **locator** (or an empty group) named `locator_barrel`,
+  `locator_grip`, `locator_sight`, `locator_stock` (also `mount_sight`, `sight_mount`, `rail_optic` ...) on the bone that
+  carries the slot, where the attachment's connection point should sit, pointing -Z like the gun. It follows that bone through
+  every animation.
+- **Attachment models** (`models/attachments/<x>.bbmodel`, named in attachments.yml) carry a locator named `attach` (or
+  `snap_point` / `mount`) at their own connection point, pointing -Z. A barrel attachment may add a `barrel` / `muzzle`
+  locator at its tip: shots leave from there while it is mounted. The pack report lists each attachment's snap point.
+- **Helmets** (`config.yml helmets:`) are static models in `models/helmets/`; set Display > Head in Blockbench to sit the
+  model on the head (the client draws a head-slot item through its `head` display transform).

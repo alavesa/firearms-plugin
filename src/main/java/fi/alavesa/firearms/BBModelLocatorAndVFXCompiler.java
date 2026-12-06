@@ -58,10 +58,20 @@ final class BBModelLocatorAndVFXCompiler {
         return name == null ? "" : name.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "_").replaceAll("^_+|_+$", "").replaceAll("_?\\d+$", "");
     }
 
-    /** Which reference point a locator / empty bone of this name is, or null. */
+    private static final Set<String> ATTACH_NAMES = Set.of("attach", "attach_point", "attach_pos", "snap", "snap_point", "locator_attach", "mount", "mount_point", "mount_pos", "anchor", "pivot_attach");
+    private static final java.util.regex.Pattern MOUNT_A = java.util.regex.Pattern.compile("^(?:locator|mount|attach|rail|slot|socket)_(barrel|muzzle|grip|underbarrel|sight|optic|scope|stock)(?:_(?:mount|point|pos|locator))?$");
+    private static final java.util.regex.Pattern MOUNT_B = java.util.regex.Pattern.compile("^(barrel|muzzle|grip|underbarrel|sight|optic|scope|stock)_(?:mount|locator|attach|rail|slot|socket)(?:_(?:point|pos))?$");
+
+    /** Which reference point a locator / empty bone of this name is, or null. 0.38: the attachment mounts of a weapon
+     *  ({@code locator_barrel}, {@code mount_sight}, {@code grip_mount} ...) come before the plain barrel / port names, and
+     *  {@code attach} / {@code snap_point} / {@code mount} is the snap point of an attachment's own model. */
     static WeaponBallisticsOriginSolver.Role roleOf(String name) {
         String n = normalise(name);
         if (n.isEmpty()) return null;
+        java.util.regex.Matcher ma = MOUNT_A.matcher(n), mb = MOUNT_B.matcher(n);
+        if (ma.matches()) return WeaponBallisticsOriginSolver.Role.mountOf(ma.group(1));
+        if (mb.matches()) return WeaponBallisticsOriginSolver.Role.mountOf(mb.group(1));
+        if (ATTACH_NAMES.contains(n)) return WeaponBallisticsOriginSolver.Role.ATTACH;
         if (BARREL_NAMES.contains(n)) return WeaponBallisticsOriginSolver.Role.BARREL;
         if (EJECT_NAMES.contains(n)) return WeaponBallisticsOriginSolver.Role.SHELL_EJECT;
         return null;
@@ -138,6 +148,12 @@ final class BBModelLocatorAndVFXCompiler {
 
     /** The locator's forward in its own frame: Blockbench's -Z (the direction a gun model points), turned by the
      *  locator's rotation (ZYX Euler like a bone). The shell port's throw direction is right-up-back instead. */
+    /** 0.38: the locator's rotation as a 3x3 (ZYX Euler like a bone), row-major 9 values - the frame an attachment snaps to. */
+    static double[] localRotation(double[] rotationDeg) {
+        double[][] R = rotZYX(rotationDeg);
+        return new double[]{R[0][0], R[0][1], R[0][2], R[1][0], R[1][1], R[1][2], R[2][0], R[2][1], R[2][2]};
+    }
+
     static double[] localForward(double[] rotationDeg, WeaponBallisticsOriginSolver.Role role, double[] ejectLocal) {
         double[][] R = rotZYX(rotationDeg);
         double[] v = role == WeaponBallisticsOriginSolver.Role.SHELL_EJECT ? ejectLocal : new double[]{0, 0, -1};

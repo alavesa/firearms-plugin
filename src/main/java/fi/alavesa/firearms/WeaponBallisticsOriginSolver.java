@@ -28,8 +28,19 @@ import org.joml.Vector3f;
  * through it from the far side. {@link Origin#clipped} says when that happened.
  */
 public final class WeaponBallisticsOriginSolver {
-    /** Which reference point of the weapon. */
-    public enum Role { BARREL, SHELL_EJECT }
+    /** Which reference point of the weapon. 0.38 adds the four attachment mounts of the weapon .bbmodel (locator_barrel,
+     *  locator_grip, locator_sight, locator_stock) and ATTACH, the snap point of an attachment's own .bbmodel. New values
+     *  are appended: poses.bin stores the ordinal. */
+    public enum Role {
+        BARREL, SHELL_EJECT, MOUNT_BARREL, MOUNT_GRIP, MOUNT_SIGHT, MOUNT_STOCK, ATTACH;
+        public boolean mount() { return this == MOUNT_BARREL || this == MOUNT_GRIP || this == MOUNT_SIGHT || this == MOUNT_STOCK; }
+        /** The attachment slot name of a mount role (barrel / grip / sight / stock), or null. */
+        public String slot() { return mount() ? name().substring(6).toLowerCase(java.util.Locale.ROOT) : null; }
+        public static Role mountOf(String slot) {
+            if (slot == null) return null;
+            return switch (slot.toLowerCase(java.util.Locale.ROOT)) { case "barrel", "muzzle" -> MOUNT_BARREL; case "grip", "underbarrel" -> MOUNT_GRIP; case "sight", "optic", "scope" -> MOUNT_SIGHT; case "stock" -> MOUNT_STOCK; default -> null; };
+        }
+    }
 
     /** A resolved point: where, which way it points (unit), whether it came from a .bbmodel locator, and whether the wall
      *  guard moved it. */
