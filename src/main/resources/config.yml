@@ -520,8 +520,8 @@ display:
     # dropped and re-read) is never moved again and hangs in the air where the player was ("the gun stays behind me").
     # The rig is re-mounted every remount-ticks (two riding packets, nothing visible) and re-spawned under its own ids
     # every respawn-seconds while nothing is playing, plus at once after a teleport, respawn, world change or mounting.
-    remount-ticks: 20
-    respawn-seconds: 10
+    remount-ticks: 0       # 0.39: OFF. Every re-mount / re-spawn is a blink of the whole gun; only teleports, respawns, world changes
+    respawn-seconds: 0     # and vehicle mounts ask for one now (set > 0 only if a gun ever hangs in the air)
     # 0.38: the crouch glide starts where the CLIENT's camera already is: the client changes its own pose at once and
     # the server hears of it half a ping later, so the mirror is started ping/50 steps in (true), else the gun first
     # rose with the old camera height and bobbed back down (0.37).
@@ -537,7 +537,7 @@ display:
 sway:
   enabled: true
   aim-transition-ticks: 4      # hip <-> sights, cubic ease-in-out (or aim-transition-time-ms: 200); per gun in guns.yml too
-  aim-multiplier: 0.0          # how much of the sway remains on the sights: 0 (0.36) = dead still while aiming (breathing, walk
+  aim-multiplier: 0.0          # (IGNORED since 0.39: sway is always weighted by 1 - aimT, exactly 0 on the sights) how much of the sway remains on the sights: 0 (0.36) = dead still while aiming (breathing, walk
                                # and run sway all gone; the crouch cant and the sprint carry fade out anyway; reload and inspect
                                # clips still play on the sights). Per player, /viewmodel bobbing off also removes the walk / run
                                # sway at the hip - for a client whose View Bobbing is off (a server cannot read that option).
@@ -568,7 +568,12 @@ sway:
     ticks: 6
     offset: [0.08, -0.10, 0.12]
     rotation: [12, 28, 10]
-  # cant: REMOVED in 0.38 - Shift moves nothing on the screen any more (no crouch roll, no shift; the keys are ignored).
+  cant:                        # 0.39: the crouch cant is back - a ROLL about the view axis (+ a sideways shift), nothing vertical:
+    enabled: true              # the gun's height on the screen is the rig's glide, never this layer
+    degrees: 40                # 35-45 reads as a tactical side cant
+    ticks: 5
+    offset: [-0.07, 0.0, 0.0]  # right, up, back (blocks); up stays 0 so Shift cannot lift or sink the gun
+    sway-multiplier: 0.6       # the walk / breathing sway that remains while canted (it is 0 on the sights)
   camera-lead:                 # 0.37: the gun leads the camera into a turn and settles back when the mouse stops. Lead =
     enabled: true              # tanh(angular velocity x sensitivity) x max-degrees per axis (a soft clamp), from the camera's
     velocity-ticks: 2          # smoothed yaw / pitch speed (degrees per tick, time constant velocity-ticks); the recoil the

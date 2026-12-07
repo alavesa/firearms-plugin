@@ -436,6 +436,7 @@ final class DisplayRig {
             if (a.clip == null && wantLoop != null) { a.loop = true; play(p, wantLoop, 0, null); }
             if (a.clip != null) {
                 List<float[][]> frames = a.poses.clips.get(a.clip);
+                if (!(a.stretch > 0) || !Double.isFinite(a.stretch)) a.stretch = 1.0;
                 int idx = (int) Math.floor((now - a.startTick) / a.stretch);
                 if (idx >= frames.size()) {
                     if (a.loop && wantLoop != null && wantLoop.equals(a.clip)) { a.frame = 0; a.startTick = now; a.current = frames.get(0); duration = 1; }   // around again
@@ -483,6 +484,7 @@ final class DisplayRig {
             }
             a.camEye += (eyeNow - a.camEye) * 0.5;
             a.glide = a.spacer != null && plugin.getConfig().getBoolean("display.rig.crouch-glide", true) ? a.camEye - eyeNow : 0;
+            a.glide = Math.max(-0.45, Math.min(0.45, a.glide));   // 0.39: a stand <-> crouch step is 0.35; nothing may ever lift the gun further
             if (Math.abs(a.glide) < 5e-4) { a.glide = 0; a.camEye = eyeNow; }
             boolean gliding = a.glide != 0 || a.glideShown;
             a.glideShown = a.glide != 0;
@@ -500,9 +502,9 @@ final class DisplayRig {
             }
             send(p, a, duration, switchAim, tol);
             // 0.38: the watchdog (see Active.lastRemount)
-            int remountEvery = plugin.getConfig().getInt("display.rig.remount-ticks", 20);
+            int remountEvery = plugin.getConfig().getInt("display.rig.remount-ticks", 0);
             if (a.remountAsked || (remountEvery > 0 && now - a.lastRemount >= remountEvery)) { a.remountAsked = false; a.lastRemount = now; reride(p, a); }
-            int respawnEvery = plugin.getConfig().getInt("display.rig.respawn-seconds", 10) * 20;
+            int respawnEvery = plugin.getConfig().getInt("display.rig.respawn-seconds", 0) * 20;
             boolean idle = a.clip == null && !stepping && !gliding;
             if (a.respawnAsked || (respawnEvery > 0 && idle && now - a.lastRespawn >= respawnEvery)) { a.respawnAsked = false; respawn(p, a); }
             // the shield comes and goes with the off-hand item: its part is created / removed without rebuilding the rig
@@ -570,6 +572,7 @@ final class DisplayRig {
             double[][] tf;
             if (m == null) tf = hiddenTransform();
             else tf = transformFor(a.poses, i, m, hand, offC, rigScale(), (a.poses.partVariant[i] == 3 || a.poses.partVariant[i] == 4) ? a.flashRoll : 0);
+            if (!finite(tf)) { if (a.lastSent[i] != null) continue; tf = hiddenTransform(); }   // 0.39: NaN / infinity never reaches the client
             if (!all && same(tf, a.lastSent[i], tol)) continue;
             a.lastSent[i] = tf;
             if (all && i < 6 && plugin.getConfig().getBoolean("display.rig.debug", false))
@@ -636,6 +639,8 @@ final class DisplayRig {
     }
     /** Interpolate two 3x4 row-major part matrices; a mirrored and an unmirrored one cannot be blended (picked instead). */
     static float[] lerpPose(float[] a, float[] b, float t) {
+        if (!Float.isFinite(t)) t = 1f;   // 0.39: a 0/0 time fraction lands on the final keyframe instead of a NaN matrix
+        t = Math.max(0f, Math.min(1f, t));
         float[] sa = new float[3], sb = new float[3];
         org.joml.Quaternionf qa = rotationOf(a, sa), qb = rotationOf(b, sb);
         if (qa == null || qb == null || Math.signum(sa[0]) != Math.signum(sb[0])) return t < 0.5f ? a : b;
@@ -863,6 +868,10 @@ final class DisplayRig {
         return new double[][]{{0}, {y}, {z}};
     }
 
+    private static boolean finite(double[][] m) {
+        for (int i = 0; i < 3; i++) for (int j = 0; j < 4; j++) if (!Double.isFinite(m[i][j])) return false;
+        return true;
+    }
     private static boolean same(double[][] a, double[][] b, double tol) {
         if (b == null) return false;
         for (int i = 0; i < 3; i++) for (int j = 0; j < 4; j++) if (Math.abs(a[i][j] - b[i][j]) > tol) return false;

@@ -47,10 +47,14 @@ class ShieldAndCrouchTest {
     }
 
     @Test
-    void theAnimatorHasNoCrouchLayerAnyMore() {
+    void theCrouchCantIsBackAndFadesOutOnTheSights() {
         ComposableWeaponAnimator anim = new ComposableWeaponAnimator(null);
         ComposableWeaponAnimator.State st = new ComposableWeaponAnimator.State();
-        assertEquals(0, anim.cantT(st), "Shift moves nothing");
+        assertEquals(0, anim.cantT(st), 1e-12);
+        st.cantProgress = 1;
+        assertEquals(1, anim.cantT(st), 1e-12);
+        st.aimProgress = 1;
+        assertEquals(0, anim.cantT(st), 1e-12, "the sights always win");
     }
 
     @Test

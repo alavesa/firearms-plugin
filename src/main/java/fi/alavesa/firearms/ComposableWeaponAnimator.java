@@ -25,7 +25,7 @@ import java.util.UUID;
  * {@code hand(aimT)} is {@link DisplayRig}'s hip-to-aim chain, driven by the eased progress of this class
  * ({@link #aimT}); {@code part} comes from models/poses.bin and keeps playing (inspect, reload...) whatever the outer
  * layers do, which is why an inspect carries on while the gun glides onto the sights. The rotation layers are composed
- * in a fixed order - the sprint carry, the shield stance (0.38; the crouch cant of 0.35-0.37 is gone), the camera lead, the locomotion sway (idle breathing +
+ * in a fixed order - the sprint carry, the shield stance, the crouch cant (restored in 0.39), the camera lead, the locomotion sway (idle breathing +
  * walk / run figure-8) - each as its own quaternion, so no layer ever cancels or overwrites another; translations add.
  * Rotations are blended with slerp, translations with lerp; weights move with a cubic ease-in-out over configurable tick
  * counts (config.yml {@code sway:} and per gun {@code sway:} in guns.yml).
@@ -42,6 +42,7 @@ final class ComposableWeaponAnimator {
     /** Per-player layer state. All weights live in [0, 1]. */
     static final class State {
         double aimProgress;            // 0 = hip, 1 = sights, linear in time; the eased value is aimT()
+        double cantProgress;           // 0.39: crouch cant, linear in time (restored; roll about the view axis only, never a vertical move)
         double sprintW, walkW, runW;   // smoothed weights
         double walkPhase, breathPhase; // radians
         double speed;                  // smoothed horizontal blocks/tick
@@ -198,9 +199,9 @@ final class ComposableWeaponAnimator {
     /** The eased hip (0) to sights (1) progress. */
     double aimT(State st) { return ease(st.aimProgress); }
     double aimT(Player p) { State st = states.get(p.getUniqueId()); return st == null ? 0 : aimT(st); }
-    /** 0.38: there is no crouch layer any more - Shift moves nothing on the screen (the team asked for it, and the client's
-     *  own camera glide on a crouch is handled by the rig). Kept at 0 for callers. */
-    double cantT(State st) { return 0; }
+    /** 0.39: the eased crouch-cant weight, already faded out by aiming (the sights always win). The cant is a ROLL about the
+     *  view axis plus a sideways shift - it has no vertical term, so Shift never moves the gun up or down on the screen. */
+    double cantT(State st) { return ease(st.cantProgress) * (1 - aimT(st)); }
     /** How hard this player just swung the camera, 0..1 (FireController widens the spread by it). */
     double instability(Player p) { State st = states.get(p.getUniqueId()); return st == null ? 0 : st.instability; }
     /** FireController sent this much camera recoil to the player this tick: it will show up in the camera a round trip
@@ -232,7 +233,8 @@ final class ComposableWeaponAnimator {
         // ---- camera angular velocity (horizontal moves and the crouch eye drop never enter here: angles only)
         tickCamera(gun, st, in, p.getLocation().getYaw(), p.getLocation().getPitch(), consecutive);
 
-        // ---- stance progress (time based, eased when read). No crouch term: sneaking changes NOTHING here (0.38).
+        // ---- stance progress (time based, eased when read). 0.39: the crouch cant is back (roll only; the rig's glide handles height)
+        st.cantProgress = step(st.cantProgress, in.sneaking && cfgBool(gun, "cant.enabled", true) ? 1 : 0, Math.max(1, (int) Math.round(cfg(gun, "cant.ticks", aimTicks(gun)))));
         st.aimProgress = step(st.aimProgress, in.aiming ? 1 : 0, Math.max(1, aimTicks(gun) + in.aimTicksAdd()));   // 0.38: attachments add / take ticks
         st.stance = in.stance();
         boolean carry = in.sprinting && !in.aiming && !in.firedRecently && !in.clipPlaying && cfgBool(gun, "sprint.enabled", true) && (in.stance() == null);
@@ -298,14 +300,15 @@ final class ComposableWeaponAnimator {
     }
 
     /** Blend the layers into one offset + rotation (about the hand point) and the stabiliser matrix. */
-    private void compose(GunType gun, State st, Inputs in) {
+    void compose(GunType gun, State st, Inputs in) {
         Vector3f off = st.offset.zero();
         Quaternionf rot = st.rotation.identity();
         if (!enabled()) { st.stabiliser.identity(); return; }
-        double aimT = aimT(st);
-        // on the sights the gun is dead still (aim-multiplier 0 since 0.36): no breathing, no walk / run sway; the sprint
-        // carry has already faded out by then, and reload / inspect clips play on regardless
-        double swayScale = (1 - aimT * (1 - Math.max(0, cfg(gun, "aim-multiplier", 0.0)))) * Math.max(0, in.swayMult());   // 0.38: a grip / stock steadies the sway
+        double aimT = aimT(st), cantE = cantT(st);
+        // 0.39: on the sights there is NO sway of any kind, not configurable: every sway layer (breathing, walk / run, camera
+        // lead, sprint carry) is weighted by (1 - aimT) and is exactly zero at aimT = 1. Reload / inspect clips still play.
+        double ads = 1 - aimT;
+        double swayScale = ads * Math.max(0, in.swayMult()) * (1 - cantE * (1 - cfg(gun, "cant.sway-multiplier", 0.6)));   // 0.38: a grip / stock steadies the sway
         double loco = Math.min(1, st.walkW + st.runW);
         // a player whose client has View Bobbing off (they told us: /viewmodel bobbing off) gets no locomotion sway at all
         double locoOn = in.locomotionSway() ? 1.0 : 0.0;
@@ -329,7 +332,7 @@ final class ComposableWeaponAnimator {
             qLoco.rotateX((float) Math.toRadians((cfg(gun, "walk.pitch", 0.8) * wA + cfg(gun, "run.pitch", 1.6) * rA) * s2));
         }
         // --- camera lead layer: zero when the mouse is still; horizontal only on the sights
-        Quaternionf qLead = leadQuaternion(st.leadYaw, st.leadPitch, st.leadRoll, cfg(gun, "camera-lead.yaw-sign", 1), cfg(gun, "camera-lead.pitch-sign", 1));
+        Quaternionf qLead = ads <= 1e-6 ? new Quaternionf() : leadQuaternion(st.leadYaw * ads, st.leadPitch * ads, st.leadRoll * ads, cfg(gun, "camera-lead.yaw-sign", 1), cfg(gun, "camera-lead.pitch-sign", 1));
         // --- stance layer (0.38): the shield stance - the gun down behind a raised shield, out past its edge on a lean.
         // (The 0.35-0.37 crouch cant lived here; it is gone: Shift moves nothing.)
         Quaternionf qStance = new Quaternionf();
@@ -337,9 +340,17 @@ final class ComposableWeaponAnimator {
             off.add((float) st.stance[0], (float) st.stance[1], (float) st.stance[2]);
             qStance.set(quatXYZ(new double[]{st.stance[3], st.stance[4], st.stance[5]}));
         }
+        // --- crouch layer (0.39): the tactical side cant, a roll about the view axis at the hand point plus a shift inward.
+        // The vertical offset defaults to 0 and is faded out by aiming; the eye-height glide of a crouch is the rig's job.
+        Quaternionf qCant = new Quaternionf();
+        if (cantE > 1e-4) {
+            double[] co = cfg3(gun, "cant.offset", new double[]{-0.07, 0.0, 0.0});
+            off.add((float) (co[0] * cantE), (float) (co[1] * cantE), (float) (co[2] * cantE));
+            qCant.rotateZ((float) Math.toRadians(cfg(gun, "cant.degrees", 40) * cantE));
+        }
         // --- stance layer: the sprint carry, the gun pulled in and turned across the chest / muzzle up (per gun), eased
         Quaternionf qSprint = new Quaternionf();
-        double sE = ease(st.sprintW);
+        double sE = ease(st.sprintW) * ads;
         if (sE > 1e-4) {
             double[] so = cfg3(gun, "sprint.offset", new double[]{0.08, -0.10, 0.12}), sr = cfg3(gun, "sprint.rotation", new double[]{12, 28, 10});
             off.add((float) (so[0] * sE), (float) (so[1] * sE), (float) (so[2] * sE));
@@ -347,7 +358,7 @@ final class ComposableWeaponAnimator {
         }
         // the fixed composition order: sprint carry * shield stance * camera lead * locomotion (the hip <-> aim chain and the
         // clip pose follow in DisplayRig) - independent layers, multiplied, never one instead of another
-        rot.mul(qSprint).mul(qStance).mul(qLead).mul(qLoco);
+        rot.mul(qSprint).mul(qStance).mul(qCant).mul(qLead).mul(qLoco);
         // the counter view-bob. Since 0.36 the pack's item shader removes the client's bobbing from the rig exactly, on the
         // client, every frame (sway.stabilizer.mode: shader) - the server-side estimate (mode: server, the 0.35 way, a ping
         // behind) remains for a server that ships the pack without the core shader.

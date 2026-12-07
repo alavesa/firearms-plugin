@@ -102,4 +102,32 @@ class ComposableWeaponAnimatorTest {
         Quaternionf none = new Quaternionf().slerp(full, 0f);
         assertEquals(1, Math.abs(none.w), 1e-6);
     }
+
+    private static ComposableWeaponAnimator.State busy() {
+        ComposableWeaponAnimator.State st = new ComposableWeaponAnimator.State();
+        st.walkW = 0.7; st.runW = 0.5; st.walkPhase = 1.1; st.breathPhase = 2.0;
+        st.leadYaw = 5; st.leadPitch = 4; st.leadRoll = 1; st.sprintW = 1; st.cantProgress = 1;
+        return st;
+    }
+
+    @Test
+    void onTheSightsEverySwayLayerIsExactlyZero() {
+        ComposableWeaponAnimator anim = new ComposableWeaponAnimator(null);
+        ComposableWeaponAnimator.State st = busy();
+        st.aimProgress = 1;
+        anim.compose(null, st, new ComposableWeaponAnimator.Inputs(true, true, true, false, false, 0));
+        assertEquals(0, st.offset.lengthSquared(), 0.0f);
+        assertEquals(0f, st.rotation.x, 0f); assertEquals(0f, st.rotation.y, 0f); assertEquals(0f, st.rotation.z, 0f); assertEquals(1f, st.rotation.w, 0f);
+    }
+
+    @Test
+    void theCrouchCantIsARollWithNoVerticalMove() {
+        ComposableWeaponAnimator anim = new ComposableWeaponAnimator(null);
+        ComposableWeaponAnimator.State st = new ComposableWeaponAnimator.State();
+        st.cantProgress = 1;
+        anim.compose(null, st, new ComposableWeaponAnimator.Inputs(false, true, false, false, false, 0));
+        org.joml.Vector3f euler = st.rotation.getEulerAnglesXYZ(new org.joml.Vector3f());
+        assertEquals(40.0, Math.toDegrees(euler.z), 0.5, "cant roll about the view axis");
+        assertEquals(0f, st.offset.y, 1e-6f, "Shift never lifts or sinks the gun");
+    }
 }
