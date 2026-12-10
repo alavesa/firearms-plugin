@@ -35,10 +35,14 @@ import java.util.UUID;
  * shield's edge to fire; F (reload) ends the lean. The raised shield stops every bullet, melee hit and projectile that
  * arrives inside its cone of coverage in front of the holder, each costing durability; at zero it breaks.
  * <p>
- * The first-person shield is one more display riding the rig's spacer ({@link DisplayRig} overlay): {@link #overlayModel}
- * names its model ({@code <model>__rig}, the copy of the shield model whose faces carry the rig's shader marker, so the
- * depth partition puts the shield and the gun in the same slice and the shield, being nearer, hides the gun behind it) and
- * {@link #overlayView} places it in view space, blended between the lowered / raised / lean poses of shields.yml.
+ * Since 0.41 the first-person shield is a RIG of its own ({@link DisplayRig#showOff} next to a gun, the main rig when held
+ * alone): its .bbmodel is converted like a gun's (parts, clips, poses.bin), it sways with the animator like the gun (one body),
+ * plays its own equip animation when drawn - {@code equip_gun} next to a gun, {@code equip} alone - stretched to the shield's
+ * equip-seconds, and its walk / run / idle loops. The raise is the rig's hip-to-"aim" move ({@link #raiseT}: lowered-hand to
+ * raised-hand, raised-pose on top) and the lowered / lean pose comes in as an extra layer ({@link #shieldLayer}). Being
+ * nearer the camera than the gun inside the same depth slice, the shield hides the gun behind it. A gun may be paired only
+ * while its weight with its attachments is at most shield.max-gun-weight; held alone the shield covers a wider cone
+ * (coverage-alone-degrees) and lets nothing through.
  * <p>
  * <b>Why Q, and what "hold" means here.</b> The 26.3 client tells a server about very few keys: Q is the drop key (a drop
  * packet, cancelled here), E (inventory) sends nothing at all, F is the reload key already. Holding Q makes the client
@@ -59,6 +63,9 @@ public final class Shields implements Listener {
         int lastQ = -1000, qPress = -1000, raiseSeen = -1000, lastClick = -1000, lastHint = -1000;
         double raiseW, leanW;                      // linear progress 0..1, eased when read
         boolean weighted;
+        boolean paired;                            // 0.41: a gun in the main hand next to the off-hand shield
+        int equipUntil = -1000;                    // 0.41: the equip animation runs until this tick (no raising before)
+        String offRigOf;                           // 0.41: the shield id the off-hand rig was shown for (null = none)
     }
     private final Map<UUID, St> states = new HashMap<>();
 
@@ -80,10 +87,15 @@ public final class Shields implements Listener {
         ShieldType s = registry.shieldOf(off);
         if (s != null) {
             GunType g = registry.gunOf(main);
-            if (g != null && g.weight() > plugin.getConfig().getDouble("shield.max-gun-weight", 100)) return null;
+            if (g != null && registry.effectiveWeight(main, g) > plugin.getConfig().getDouble("shield.max-gun-weight", 100)) return null;   // 0.41: attachments count
             return s;
         }
         return registry.shieldOf(main);
+    }
+    /** Can this gun item be held together with a shield (its weight with attachments under shield.max-gun-weight)? */
+    public boolean pairable(ItemStack gunItem) {
+        GunType g = registry.gunOf(gunItem);
+        return g != null && registry.effectiveWeight(gunItem, g) <= plugin.getConfig().getDouble("shield.max-gun-weight", 100);
     }
     private EquipmentSlot shieldSlot(Player p) { return registry.shieldOf(p.getInventory().getItemInOffHand()) != null ? EquipmentSlot.OFF_HAND : EquipmentSlot.HAND; }
 
@@ -136,6 +148,7 @@ public final class Shields implements Listener {
 
     private void raise(Player p, St st, boolean up) {
         if (st.raised == up) return;
+        if (up && now() < st.equipUntil) return;   // 0.41: still drawing it
         st.raised = up;
         if (!up) { st.leaning = false; st.leanHeld = false; }
         p.playSound(p.getLocation(), plugin.getConfig().getString(up ? "shield.sound-up" : "shield.sound-down", up ? "minecraft:item.armor.equip_iron" : "minecraft:item.armor.equip_chain"), 0.8f, up ? 0.9f : 1.1f);
@@ -194,6 +207,7 @@ public final class Shields implements Listener {
     void forget(Player p) {
         St st = states.remove(p.getUniqueId());
         if (st != null && st.weighted) weight(p, 0);
+        if (st != null && st.offRigOf != null && plugin.rig() != null) plugin.rig().hideOff(p);
     }
 
     // ------------------------------------------------------------------ per tick
@@ -208,6 +222,7 @@ public final class Shields implements Listener {
             ShieldType s = enabled() ? heldShield(p) : null;
             St st = states.get(p.getUniqueId());
             if (s == null) {
+                if (st != null && st.offRigOf != null) { if (plugin.rig() != null) plugin.rig().hideOff(p); st.offRigOf = null; }
                 if (st != null && (st.type != null || st.raiseW > 0)) {
                     st.type = null; st.raised = false; st.leaning = false; st.leanHeld = false;
                     st.raiseW = ComposableWeaponAnimator.step(st.raiseW, 0, raiseTicks); st.leanW = ComposableWeaponAnimator.step(st.leanW, 0, leanTicks);
@@ -219,6 +234,12 @@ public final class Shields implements Listener {
             if (st == null) st = st(p);
             if (st.type != s) { st.type = s; }
             st.slot = shieldSlot(p);
+            st.paired = st.slot == EquipmentSlot.OFF_HAND && registry.gunOf(p.getInventory().getItemInMainHand()) != null;
+            // 0.41: the off-hand shield rig comes and goes with the item in the off hand; drawing it plays its equip animation
+            if (st.slot == EquipmentSlot.OFF_HAND) {
+                boolean showing = plugin.rig() != null && plugin.rig().showingOff(p);
+                if (!showing || !s.id().equals(st.offRigOf)) equipOff(p, st, s);
+            } else if (st.offRigOf != null) { if (plugin.rig() != null) plugin.rig().hideOff(p); st.offRigOf = null; }
             if (holdRaise && st.raised && n - st.raiseSeen > raiseTimeout) raise(p, st, false);
             if (st.leaning && st.leanHeld && n - st.lastQ > release) lean(p, st, false);
             if (st.leaning && registry.gunOf(p.getInventory().getItemInMainHand()) == null) lean(p, st, false);
@@ -240,12 +261,49 @@ public final class Shields implements Listener {
 
     // ------------------------------------------------------------------ the rig's view of it
 
-    /** The model the rig shows for this player's shield ({@code <model>__rig}), or null for no shield. */
-    String overlayModel(Player p) {
-        St st = states.get(p.getUniqueId());
-        if (st == null || st.type == null || !enabled()) return null;
-        return st.type.model() + "__rig";
+    /** The shield appeared in the OFF hand: its rig (a second one next to the gun's) and its equip animation - equip_gun next to
+     *  a gun, equip alone - stretched to equip-seconds, during which it cannot be raised. */
+    private void equipOff(Player p, St st, ShieldType s) {
+        GunType g = registry.shieldGun(s.id());
+        st.offRigOf = s.id();
+        if (g == null || plugin.rig() == null || !registry.displayMode(g.model())) return;
+        ItemStack off = p.getInventory().getItemInOffHand();
+        plugin.rig().showOff(p, g, off);
+        boolean paired = registry.gunOf(p.getInventory().getItemInMainHand()) != null;
+        String clip = paired && plugin.rig().hasClip(p, true, "equip_gun") ? "equip_gun" : "equip";
+        int ticks = equipTicks(g, clip);
+        if (plugin.rig().hasClip(p, true, clip)) plugin.rig().playOff(p, clip, ticks, null);
+        st.equipUntil = now() + ticks;
+        equipSound(p, g);
     }
+
+    /** The shield was selected into the MAIN hand (FireController): its own rig, the `equip` animation, the equip time. */
+    public void equipMain(Player p, ItemStack item) {
+        ShieldType s = registry.shieldOf(item);
+        GunType g = s == null ? null : registry.shieldGun(s.id());
+        if (g == null || plugin.rig() == null) return;
+        St st = st(p);
+        st.type = s;
+        if (registry.displayMode(g.model())) {
+            plugin.rig().show(p, g, item);
+            int ticks = equipTicks(g, "equip");
+            if (plugin.rig().hasClip(p, false, "equip")) plugin.rig().play(p, "equip", ticks, null);
+            st.equipUntil = now() + ticks;
+        } else st.equipUntil = now() + (int) Math.round(g.equipSeconds() * 20);
+        equipSound(p, g);
+    }
+    private int equipTicks(GunType g, String clip) {
+        if (g.equipSeconds() > 0) return Math.max(1, (int) Math.round(g.equipSeconds() * 20));
+        int c = registry.clipTicks(g.model(), clip);
+        return c > 0 ? c : 10;
+    }
+    private void equipSound(Player p, GunType g) {
+        boolean custom = g.equipSound() != null && !g.equipSound().isEmpty();
+        p.playSound(p.getLocation(), custom ? g.equipSound() : plugin.getConfig().getString("shield.sound-equip", "minecraft:item.armor.equip_iron"), custom ? 1f : 0.7f, custom ? 1f : 0.8f);
+    }
+
+    /** The shield rig's "aim" progress: the eased raise (0 lowered, 1 up). */
+    double raiseT(Player p) { St st = states.get(p.getUniqueId()); return st == null ? 0 : ComposableWeaponAnimator.ease(st.raiseW); }
 
     private static double[] blend(double[] a, double[] b, double t) {
         double[] o = new double[Math.min(a.length, b.length)];
@@ -253,16 +311,18 @@ public final class Shields implements Listener {
         return o;
     }
 
-    /** The shield's placement in view space (+X right, +Y up, +Z toward the camera; the model centred on its (8,8,8)):
-     *  lowered -> raised -> lean, blended by the eased raise / lean progress. Null = nothing to show. */
-    double[][] overlayView(Player p) {
+    /** The shield rig's extra layer about its hand point (view space): the lowered-pose while down, the lean-pose while leaning
+     *  out (the shield moves the other way from the gun), blended by the eased progress. Null = nothing extra. */
+    double[][] shieldLayer(Player p) {
         St st = states.get(p.getUniqueId());
         if (st == null || st.type == null) return null;
         double r = ComposableWeaponAnimator.ease(st.raiseW), l = ComposableWeaponAnimator.ease(st.leanW);
-        double[] up = blend(st.type.pose("raised"), st.type.pose("lean"), l);
-        double[] pose = blend(st.type.pose("lowered"), up, r);
-        double[][] m = DisplayRig.mul(DisplayRig.translate(pose[0] / 16.0, pose[1] / 16.0, -pose[2] / 16.0), DisplayRig.rotXYZ(new double[]{pose[3], pose[4], pose[5]}));
-        return DisplayRig.mul(m, DisplayRig.scale(pose[6], pose[6], pose[6]));
+        double[] lowered = st.type.pose("lowered"), lean = st.type.pose("lean");
+        double wl = 1 - r, wn = r * l;
+        if (wl < 1e-4 && wn < 1e-4) return null;
+        double[] off = {lowered[0] * wl + lean[0] * wn, lowered[1] * wl + lean[1] * wn, lowered[2] * wl + lean[2] * wn};
+        double[] rot = {lowered[3] * wl + lean[3] * wn, lowered[4] * wl + lean[4] * wn, lowered[5] * wl + lean[5] * wn};
+        return DisplayRig.mul(DisplayRig.translate(off[0] / 16.0, off[1] / 16.0, -off[2] / 16.0), DisplayRig.rotXYZ(rot));
     }
 
     /** The gun's stance for the animator: {right, up, back (blocks), x, y, z (degrees)} weighted by the raise progress
@@ -292,7 +352,8 @@ public final class Shields implements Listener {
         Vector from = dir.clone().multiply(-1); from.setY(0);
         if (facing.lengthSquared() < 1e-9 || from.lengthSquared() < 1e-9) return -1;
         double ang = Math.toDegrees(Math.acos(Math.max(-1, Math.min(1, facing.normalize().dot(from.normalize())))));
-        if (ang > st.type.coverageDegrees()) return -1;
+        boolean alone = !st.paired;   // 0.41: both hands on the shield: a wider cone, nothing through
+        if (ang > (alone ? st.type.coverageAloneDegrees() : st.type.coverageDegrees())) return -1;
         ItemStack it = st.slot == EquipmentSlot.OFF_HAND ? p.getInventory().getItemInOffHand() : p.getInventory().getItemInMainHand();
         if (registry.shieldOf(it) == null) return -1;
         boolean broke = damage(it, Math.max(1, cost));
@@ -310,7 +371,7 @@ public final class Shields implements Listener {
             ItemMeta meta = it.getItemMeta();
             if (meta instanceof Damageable d && d.hasMaxDamage()) p.sendActionBar(Component.text("Shield " + (d.getMaxDamage() - d.getDamage()) + " / " + d.getMaxDamage(), NamedTextColor.AQUA));
         }
-        return Math.max(0, Math.min(1, st.type.damageThrough()));
+        return alone ? 0 : Math.max(0, Math.min(1, st.type.damageThrough()));
     }
 
     /** Durability off the shield item. True when it broke (the caller removes it). */

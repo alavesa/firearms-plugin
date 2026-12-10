@@ -45,11 +45,12 @@ public record AttachmentType(String id, String name, String model, WeaponBallist
      *  0.40: {@code damage} / {@code velocity} / {@code fireRate} come from an AMMO_CONVERSION caliber (or any attachment's
      *  stats), {@code radius} is the audible-range cap in blocks of the quietest mounted part (0 = none). */
     public record Loadout(double recoil, double hRecoil, double spread, double sway, double volume, double pitch, int aimTicks, boolean flash, String soundSuffix,
-                          double damage, double velocity, double fireRate, double radius, String sound) {
-        public static final Loadout NONE = new Loadout(1, 1, 1, 1, 1, 0, 0, true, "", 1, 1, 1, 0, "");
+                          double damage, double velocity, double fireRate, double radius, String sound, double weight) {
+        public static final Loadout NONE = new Loadout(1, 1, 1, 1, 1, 0, 0, true, "", 1, 1, 1, 0, "", 0);
         public static Loadout of(java.util.Collection<AttachmentType> mounted) {
-            double recoil = 1, h = 1, spread = 1, sway = 1, vol = 1, pitch = 0, dmg = 1, vel = 1, rate = 1, radius = 0; int aim = 0; boolean flash = true; String suffix = "", sound = ""; boolean subsonic = false;
+            double recoil = 1, h = 1, spread = 1, sway = 1, vol = 1, pitch = 0, dmg = 1, vel = 1, rate = 1, radius = 0, weight = 0; int aim = 0; boolean flash = true; String suffix = "", sound = ""; boolean subsonic = false;
             for (AttachmentType a : mounted) {
+                weight += a.stat("weight", 0);   // 0.41: kg on the gun - the shield pairing limit and the walk-speed penalty count it
                 recoil *= 1 + a.stat("recoil", 0); h *= 1 + a.stat("h-recoil", 0); spread *= 1 + a.stat("spread", 0); sway *= 1 + a.stat("sway", 0);
                 vol *= 1 + a.stat("volume", 0); pitch += a.stat("pitch", 0); aim += (int) Math.round(a.stat("aim-ticks", 0));
                 dmg *= 1 + a.stat("damage", 0); vel *= 1 + a.stat("velocity", 0); rate *= 1 + a.stat("fire-rate", 0);
@@ -68,7 +69,7 @@ public record AttachmentType(String id, String name, String model, WeaponBallist
             }
             if (subsonic && !flash) vol *= 0.7;   // a subsonic round through a suppressor is quieter again
             return new Loadout(Math.max(0, recoil), Math.max(0, h), Math.max(0, spread), Math.max(0, sway), Math.max(0, vol), pitch, aim, flash, suffix,
-                Math.max(0.05, dmg), Math.max(0.1, vel), Math.max(0.1, rate), radius, sound);
+                Math.max(0.05, dmg), Math.max(0.1, vel), Math.max(0.1, rate), radius, sound, Math.max(0, weight));
         }
     }
 }

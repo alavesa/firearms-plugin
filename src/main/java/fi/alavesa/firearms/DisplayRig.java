@@ -54,6 +54,11 @@ final class DisplayRig {
         List<NmsDisplay.Part> parts = new ArrayList<>();   // index = part index, null = not shown for this player (other hand variant)
         float[][] current;                                 // the pose being shown
         double[][][] lastSent;                             // per part: last transform sent (null = hidden)
+        // 0.41: a part that is hidden (a flash off its frames, a bullet the reload scales in, the beam of a lamp that is off) is
+        // sent at scale 0 WHERE IT LAST WAS, and every change of visibility goes out with interpolation 0. Before, hidden meant
+        // "scale 0 at the rig's origin" (the camera) blended over the tick: a part appearing lerped from the eye to its place -
+        // the muzzle flash that flew across the screen as a cube, the cartridge that shot out of the barrel on a reload.
+        double[][][] lastShown; boolean[] visible;
         String clip; int frame = -1; double stretch = 1; int startTick; Runnable then;
         boolean aiming, spawned;
         double aimT;                                       // 0 = the hip pose H shown, 1 = the aim pose A; stepped by the server between them
@@ -75,8 +80,11 @@ final class DisplayRig {
         boolean flashHidden;                               // 0.40: a suppressor (flash: false) is mounted - the model's muzzle flash parts (3 / 4) stay hidden
         boolean lampOn;                                    // 0.38: flashlight on - the beam parts (variant 5) shown, the lens parts (6) full bright
         boolean loop;                                      // 0.38: the playing clip is a locomotion loop (walk / run / idle) the rig started itself
-        NmsDisplay.Part overlay; String overlayModel; double[][] overlayLast;   // 0.38: the shield (Shields.overlay), one more part riding the spacer
         final List<Mount> mounts = new ArrayList<>(); String mountStamp = "";     // 0.38: the attachments on the gun
+        // 0.41: a shield is a rig of its own - in the OFF hand next to a gun (a second Active with its own spacer) or alone in
+        // the main hand. Its hand points come from shields.yml, its "aim" progress is the raise, and Shields hands it an
+        // extra view-space layer (the lowered / lean pose) applied about the hand point.
+        boolean off; double[] hipHand, aimHand; boolean playerOffset = true, zoom = true; double[][] extra;
     }
 
     private final FirearmsPlugin plugin;
@@ -137,13 +145,28 @@ final class DisplayRig {
     java.util.Set<String> loadedModels() { return models.keySet(); }
 
     /** Build the rig for this player's gun (called when the gun is selected). */
-    void show(Player p, GunType gun, ItemStack held) {
-        hide(p);
+    void show(Player p, GunType gun, ItemStack held) { show(p, gun, held, false); }
+    /** 0.41: the off-hand rig (a shield next to a gun): a second Active with its own spacer, hand points from shields.yml. */
+    void showOff(Player p, GunType shieldGun, ItemStack held) { show(p, shieldGun, held, true); }
+    boolean showingOff(Player p) { return offhand.containsKey(p.getUniqueId()); }
+    private final Map<UUID, Active> offhand = new HashMap<>();
+
+    private void shieldHands(Active a, GunType gun, boolean off) {
+        ShieldType sh = plugin.shields() == null ? null : registry.shield(gun.id());
+        a.off = off; a.playerOffset = false; a.zoom = false;
+        a.hipHand = sh == null ? (off ? ShieldType.DEF_LOWERED_HAND_OFF.clone() : ShieldType.DEF_LOWERED_HAND_MAIN.clone()) : sh.hand(false, off);
+        a.aimHand = sh == null ? (off ? ShieldType.DEF_RAISED_HAND_OFF.clone() : ShieldType.DEF_RAISED_HAND_MAIN.clone()) : sh.hand(true, off);
+    }
+
+    private void show(Player p, GunType gun, ItemStack held, boolean off) {
+        if (off) hideOff(p); else hide(p);
         ModelPoses mp = models.get(gun.model());
         if (mp == null || !NmsDisplay.available()) return;
         if (p.getGameMode() == org.bukkit.GameMode.SPECTATOR) return;
+        if (off && !gun.isShield()) return;
         Active a = new Active();
         a.model = gun.model(); a.poses = mp; a.gun = gun;
+        if (gun.isShield()) shieldHands(a, gun, off);
         boolean slim = ArmSkin.slim(p);
         boolean hasSlim = false; for (int v : mp.partVariant) if (v == 2) hasSlim = true;
         float range = (float) plugin.getConfig().getDouble("display.rig.view-range", 1.0);
@@ -165,12 +188,9 @@ final class DisplayRig {
             }
             a.current = mp.rest;
             a.lastSent = new double[mp.partCmd.length][][];
-            // 0.38: the shield (or any overlay another system asks for) is one more display riding the spacer
-            String ov = plugin.shields() != null ? plugin.shields().overlayModel(p) : null;
-            if (ov != null) { a.overlayModel = ov; a.overlay = NmsDisplay.create(p, registry.modelItem(ov), range); }
-            buildMounts(p, a, held, range);   // 0.38: the attachments
+            a.lastShown = new double[mp.partCmd.length][][]; a.visible = new boolean[mp.partCmd.length];
+            if (!gun.isShield()) buildMounts(p, a, held, range);   // 0.38: the attachments
             List<NmsDisplay.Part> real = new ArrayList<>(); for (NmsDisplay.Part pt : a.parts) if (pt != null) real.add(pt);
-            if (a.overlay != null) real.add(a.overlay);
             for (Mount m : a.mounts) real.add(m.part);
             boolean staticTest = plugin.getConfig().getBoolean("display.rig.static-test", false);
             if (staticTest) {
@@ -192,7 +212,7 @@ final class DisplayRig {
             a.spawned = true;
             a.lastRemount = a.lastRespawn = plugin.getServer().getCurrentTick();
             if (staticTest) a.lastPitch = -1e9;   // never re-sent
-            active.put(p.getUniqueId(), a);
+            (a.off ? offhand : active).put(p.getUniqueId(), a);
             if (plugin.getConfig().getBoolean("display.rig.debug", false)) plugin.getLogger().info("Display rig for " + p.getName() + ": " + real.size() + " part(s), ids " + NmsDisplay.ids(real).subList(0, Math.min(5, real.size())) + "..., hidden in rest pose: " + countNull(mp.rest));
         } catch (Exception e) {
             plugin.getLogger().warning("Display rig for " + p.getName() + " failed: " + e);
@@ -200,10 +220,11 @@ final class DisplayRig {
         }
     }
 
-    void hide(Player p) {
-        Active a = active.remove(p.getUniqueId());
+    void hide(Player p) { remove(p, active.remove(p.getUniqueId())); }
+    void hideOff(Player p) { remove(p, offhand.remove(p.getUniqueId())); }
+    private void remove(Player p, Active a) {
         if (a == null) return;
-        try { List<NmsDisplay.Part> real = new ArrayList<>(); for (NmsDisplay.Part pt : a.parts) if (pt != null) real.add(pt); if (a.spacer != null) real.add(a.spacer); if (a.overlay != null) real.add(a.overlay); for (Mount m : a.mounts) real.add(m.part); NmsDisplay.remove(p, real); } catch (Exception ignored) { }
+        try { List<NmsDisplay.Part> real = new ArrayList<>(); for (NmsDisplay.Part pt : a.parts) if (pt != null) real.add(pt); if (a.spacer != null) real.add(a.spacer); for (Mount m : a.mounts) real.add(m.part); NmsDisplay.remove(p, real); } catch (Exception ignored) { }
     }
 
     /**
@@ -292,20 +313,19 @@ final class DisplayRig {
     private static List<NmsDisplay.Part> riders(Active a) {
         List<NmsDisplay.Part> real = new ArrayList<>();
         for (NmsDisplay.Part pt : a.parts) if (pt != null) real.add(pt);
-        if (a.overlay != null) real.add(a.overlay);
         for (Mount m : a.mounts) real.add(m.part);
         return real;
     }
 
     /** The client may have lost the rig (a respawn, a world change, a far teleport): drop ours, the controller shows a
      *  fresh one next tick. Remove packets for entities the client no longer has are harmless. */
-    void invalidate(Player p) { hide(p); }
+    void invalidate(Player p) { hide(p); hideOff(p); }
     /** Re-send the riding packets next tick (a vehicle plugin mounted / dismounted the player: the server's own passenger
      *  packet for the player ejects everything the client had riding them, our spacer included). */
-    void remount(Player p) { Active a = active.get(p.getUniqueId()); if (a != null) a.remountAsked = true; }
+    void remount(Player p) { Active a = active.get(p.getUniqueId()); if (a != null) a.remountAsked = true; Active o = offhand.get(p.getUniqueId()); if (o != null) o.remountAsked = true; }
     /** Re-spawn the rig's entities next tick at the player's current place (a teleport: the parts' client-side chunk
      *  sections may have stopped ticking, and such a passenger is never moved again by the 26.3 client). */
-    void respawnSoon(Player p) { Active a = active.get(p.getUniqueId()); if (a != null) a.respawnAsked = true; }
+    void respawnSoon(Player p) { Active a = active.get(p.getUniqueId()); if (a != null) a.respawnAsked = true; Active o = offhand.get(p.getUniqueId()); if (o != null) o.respawnAsked = true; }
 
     /** The flashlight: show the beam parts and light the lens parts (variants 5 / 6), or hide / unlight them. */
     void lamp(Player p, boolean on) {
@@ -364,7 +384,7 @@ final class DisplayRig {
             if (e.getTo() == null) return;
             if (e.getTo().getWorld() != e.getFrom().getWorld()) invalidate(e.getPlayer()); else respawnSoon(e.getPlayer());
         }
-        @org.bukkit.event.EventHandler public void onMode(org.bukkit.event.player.PlayerGameModeChangeEvent e) { if (e.getNewGameMode() == org.bukkit.GameMode.SPECTATOR) hide(e.getPlayer()); }
+        @org.bukkit.event.EventHandler public void onMode(org.bukkit.event.player.PlayerGameModeChangeEvent e) { if (e.getNewGameMode() == org.bukkit.GameMode.SPECTATOR) { hide(e.getPlayer()); hideOff(e.getPlayer()); } }
         @org.bukkit.event.EventHandler public void onMount(org.bukkit.event.entity.EntityMountEvent e) { if (e.getEntity() instanceof Player p) remount(p); }
         @org.bukkit.event.EventHandler public void onDismount(org.bukkit.event.entity.EntityDismountEvent e) { if (e.getEntity() instanceof Player p) remount(p); }
     }
@@ -377,8 +397,12 @@ final class DisplayRig {
     private static float spacerHeight(Player p) { return (float) (p.getEyeHeight() - p.getHeight()); }
 
     /** Play a clip on the rig: one pose per tick from the file, stretched to totalTicks when > 0; `then` runs at the end. */
-    void play(Player p, String clip, int totalTicks, Runnable then) {
-        Active a = active.get(p.getUniqueId());
+    void play(Player p, String clip, int totalTicks, Runnable then) { play(active.get(p.getUniqueId()), p, clip, totalTicks, then); }
+    /** The same on the off-hand rig (a shield next to a gun). */
+    void playOff(Player p, String clip, int totalTicks, Runnable then) { play(offhand.get(p.getUniqueId()), p, clip, totalTicks, then); }
+    /** Does this rig's model have the clip? (The shield picks equip_gun / equip by it.) */
+    boolean hasClip(Player p, boolean off, String clip) { Active a = (off ? offhand : active).get(p.getUniqueId()); return a != null && a.poses.clips.containsKey(clip); }
+    private void play(Active a, Player p, String clip, int totalTicks, Runnable then) {
         if (a == null) { if (then != null) then.run(); return; }
         List<float[][]> frames = a.poses.clips.get(clip);
         if (frames == null || frames.isEmpty()) { if (then != null) then.run(); return; }
@@ -395,9 +419,11 @@ final class DisplayRig {
     void refresh(Player p) {
         Active a = active.get(p.getUniqueId());
         if (a == null) return;
-        GunType fresh = registry.gun(a.gun.id());   // a reload (aim-pose edit) made new GunType objects: read the new values
-        if (fresh != null) a.gun = fresh;
+        GunType fresh = registry.gunOrShield(a.gun.id());   // a reload (aim-pose edit) made new GunType objects: read the new values
+        if (fresh != null) { a.gun = fresh; if (fresh.isShield()) shieldHands(a, fresh, a.off); }
         send(p, a, 2, true);
+        Active o = offhand.get(p.getUniqueId());
+        if (o != null) { GunType f2 = registry.gunOrShield(o.gun.id()); if (f2 != null) { o.gun = f2; shieldHands(o, f2, true); } send(p, o, 2, true); }
     }
 
     void stopClip(Player p) { Active a = active.get(p.getUniqueId()); if (a != null) { a.clip = null; a.then = null; } }
@@ -412,8 +438,22 @@ final class DisplayRig {
             Player p = plugin.getServer().getPlayer(e.getKey());
             Active a = e.getValue();
             if (p == null || !p.isOnline()) { active.remove(e.getKey()); continue; }
-            GunType heldNow = registry.gunOf(p.getInventory().getItemInMainHand());
+            GunType heldNow = registry.rigGunOf(p.getInventory().getItemInMainHand());
             if (heldNow == null || !heldNow.id().equals(a.gun.id())) { hide(p); continue; }   // by id: a registry reload makes new GunType objects
+            tickOne(p, a, now, true);
+        }
+        for (var e : new ArrayList<>(offhand.entrySet())) {
+            Player p = plugin.getServer().getPlayer(e.getKey());
+            Active a = e.getValue();
+            if (p == null || !p.isOnline()) { offhand.remove(e.getKey()); continue; }
+            ShieldType sh = registry.shieldOf(p.getInventory().getItemInOffHand());
+            if (sh == null || !sh.id().equals(a.gun.id())) { hideOff(p); continue; }
+            tickOne(p, a, now, !active.containsKey(e.getKey()));   // the animator ticks once per player: the main rig does it when there is one
+        }
+    }
+
+    private void tickOne(Player p, Active a, int now, boolean driveAnimator) {
+        {
             int duration = 1;
             // H <-> A is stepped here one tick at a time (0.33): every part gets the SAME hand transform for the step, so the
             // gun moves as one body (the client blending each part on its own tore the gun apart mid-swing). Since 0.35 the
@@ -421,14 +461,16 @@ final class DisplayRig {
             // the sprint carry, the walk/run sway and the view-bob counter - all at once, never one instead of another.
             ComposableWeaponAnimator.State st = animator().state(p);
             FireController fc = plugin.controller();
-            double[] stance = plugin.shields() != null ? plugin.shields().gunStance(p) : null;
+            double[] stance = plugin.shields() != null && !a.gun.isShield() ? plugin.shields().gunStance(p) : null;
             ItemStack heldStack = p.getInventory().getItemInMainHand();
-            AttachmentType.Loadout lo = registry.loadout(heldStack);
-            animator().tick(p, a.gun, st, new ComposableWeaponAnimator.Inputs(a.aiming, p.isSneaking(), p.isSprinting(),
+            AttachmentType.Loadout lo = a.gun.isShield() ? AttachmentType.Loadout.NONE : registry.loadout(heldStack);
+            if (driveAnimator) animator().tick(p, a.gun, st, new ComposableWeaponAnimator.Inputs(a.aiming, p.isSneaking(), p.isSprinting(),
                 fc != null && fc.firedRecently(p, 10), a.clip != null && a.clip.startsWith("fire"), p.getPing(),
                 plugin.viewmodels() == null || plugin.viewmodels().of(p).bobbing, stance, lo.sway(), lo.aimTicks()));
-            if (!a.mountStamp.equals(registry.mountStamp(heldStack))) refreshAttachments(p);   // mounted / unmounted elsewhere than the menu
-            double newT = animator().aimT(st);
+            if (!a.gun.isShield() && !a.mountStamp.equals(registry.mountStamp(heldStack))) refreshAttachments(p);   // mounted / unmounted elsewhere than the menu
+            // 0.41: a shield's "aim" is its raise (Shields), and its lowered / lean pose comes in as an extra layer
+            if (a.gun.isShield() && plugin.shields() != null) { a.extra = plugin.shields().shieldLayer(p); }
+            double newT = a.gun.isShield() && plugin.shields() != null ? plugin.shields().raiseT(p) : animator().aimT(st);
             boolean stepping = Math.abs(newT - a.aimT) > 1e-9;
             a.aimT = newT;
             // 0.38: locomotion loops - a clip named walk / run / idle in the .bbmodel plays on its own while the player moves
@@ -509,9 +551,6 @@ final class DisplayRig {
             int respawnEvery = plugin.getConfig().getInt("display.rig.respawn-seconds", 0) * 20;
             boolean idle = a.clip == null && !stepping && !gliding;
             if (a.respawnAsked || (respawnEvery > 0 && idle && now - a.lastRespawn >= respawnEvery)) { a.respawnAsked = false; respawn(p, a); }
-            // the shield comes and goes with the off-hand item: its part is created / removed without rebuilding the rig
-            String ov = plugin.shields() != null ? plugin.shields().overlayModel(p) : null;
-            if (!java.util.Objects.equals(ov, a.overlayModel)) overlay(p, a, ov);
         }
     }
 
@@ -524,23 +563,6 @@ final class DisplayRig {
         if (st.walkW > 0.5 && a.poses.clips.containsKey("run")) return "run";
         if (st.speed < 0.01 && st.walkW < 0.2 && a.poses.clips.containsKey("idle")) return "idle";
         return null;
-    }
-
-    /** Create or remove the overlay part (the shield) on a live rig. */
-    private void overlay(Player p, Active a, String model) {
-        try {
-            if (a.overlay != null) { NmsDisplay.remove(p, List.of(a.overlay)); a.overlay = null; a.overlayLast = null; }
-            a.overlayModel = model;
-            if (model != null) {
-                a.overlay = NmsDisplay.create(p, registry.modelItem(model), (float) plugin.getConfig().getDouble("display.rig.view-range", 1.0));
-                var eye = p.getEyeLocation();
-                NmsDisplay.moveTo(a.overlay, eye.getX(), eye.getY(), eye.getZ());
-                NmsDisplay.transform(a.overlay, hiddenTransform(), 0);
-                NmsDisplay.spawn(p, a.overlay);
-            }
-            if (a.spacer != null) NmsDisplay.ride(p, a.spacer, riders(a));
-            send(p, a, 1, true);
-        } catch (Exception e) { plugin.getLogger().warning("Display rig overlay failed: " + e); }
     }
 
     /** Send the current pose: every part whose transform changed (or all when `all`). duration 0 = only things that
@@ -560,7 +582,9 @@ final class DisplayRig {
         // on top of the aim clip's end pose), with no player offset, so a customised H never moves the shared sight line
         Viewmodels.Setting vm = plugin.viewmodels() != null ? plugin.viewmodels().of(p) : new Viewmodels.Setting();
         double[] pivot = new double[3];
-        double[][] hand = handChain(a.poses, vm, a.aimT, a.gun.aimPose(), pivot);
+        double[][] hand = handChain(a, a.poses, vm, a.aimT, a.gun.aimPose(), pivot);
+        // 0.41: a shield's own extra layer (its lowered / lean pose from Shields), about the hand point
+        if (a.extra != null) hand = mul(mul(mul(translate(pivot[0], pivot[1], pivot[2]), a.extra), translate(-pivot[0], -pivot[1], -pivot[2])), hand);
         // the animator's layers in front: sway, the shield stance, the camera lead and the sprint carry about the hand point (no crouch
         // layer since 0.38: Shift moves nothing), the view-bob counter about the camera
         ComposableWeaponAnimator.State st = animator().peek(p.getUniqueId());
@@ -573,15 +597,19 @@ final class DisplayRig {
             if (a.poses.partVariant[i] == 5 && !a.lampOn) m = null;   // the flashlight's beam: only while it is on
             if (a.flashHidden && (a.poses.partVariant[i] == 3 || a.poses.partVariant[i] == 4)) m = null;   // 0.40: a suppressed shot shows no flash
             double[][] tf;
-            if (m == null) tf = hiddenTransform();
+            boolean shown = m != null;
+            if (!shown) tf = a.lastShown[i] != null ? zeroScale(a.lastShown[i]) : hiddenTransform();
             else tf = transformFor(a.poses, i, m, hand, offC, rigScale(), (a.poses.partVariant[i] == 3 || a.poses.partVariant[i] == 4) ? a.flashRoll : 0);
-            if (!finite(tf)) { if (a.lastSent[i] != null) continue; tf = hiddenTransform(); }   // 0.39: NaN / infinity never reaches the client
-            if (!all && same(tf, a.lastSent[i], tol)) continue;
+            if (!finite(tf)) { if (a.lastSent[i] != null) continue; tf = hiddenTransform(); shown = false; }   // 0.39: NaN / infinity never reaches the client
+            boolean toggled = a.visible[i] != shown || a.lastSent[i] == null;
+            a.visible[i] = shown;
+            if (shown) a.lastShown[i] = tf;
+            if (!all && !toggled && same(tf, a.lastSent[i], tol)) continue;
             a.lastSent[i] = tf;
             if (all && i < 6 && plugin.getConfig().getBoolean("display.rig.debug", false))
                 plugin.getLogger().info(String.format("rig part %d (%s, variant %d): %s translation [%.3f %.3f %.3f] scale [%.3f %.3f %.3f] pitch %.1f offC y %.3f z %.3f", i, a.poses.partCmd[i], a.poses.partVariant[i], m == null ? "HIDDEN" : "", tf[0][3], tf[1][3], tf[2][3],
                     Math.sqrt(tf[0][0]*tf[0][0]+tf[1][0]*tf[1][0]+tf[2][0]*tf[2][0]), Math.sqrt(tf[0][1]*tf[0][1]+tf[1][1]*tf[1][1]+tf[2][1]*tf[2][1]), Math.sqrt(tf[0][2]*tf[0][2]+tf[1][2]*tf[1][2]+tf[2][2]*tf[2][2]), pitch, offC[1][0], offC[2][0]));
-            try { NmsDisplay.transform(part, tf, cameraMoved && duration == 0 ? pitchBlend() : duration); if (!all || a.spawned) { Object pk = NmsDisplay.updatePacket(part); if (pk != null) packets.add(pk); } }
+            try { NmsDisplay.transform(part, tf, toggled ? 0 : cameraMoved && duration == 0 ? pitchBlend() : duration); if (!all || a.spawned) { Object pk = NmsDisplay.updatePacket(part); if (pk != null) packets.add(pk); } }
             catch (Exception e) { plugin.getLogger().warning("Display rig update failed: " + e); }
         }
         // 0.38: the attachments: the carrying part's live matrix, the mount frame, the attachment's snap frame inverted - one
@@ -600,25 +628,6 @@ final class DisplayRig {
             m.lastSent = tf;
             try { NmsDisplay.transform(m.part, tf, Math.max(1, duration)); Object pk = NmsDisplay.updatePacket(m.part); if (pk != null) packets.add(pk); }
             catch (Exception e) { plugin.getLogger().warning("Display rig attachment update failed: " + e); }
-        }
-        // 0.38: the overlay (the shield) - its view-space placement comes from Shields, carried through the same sway layer
-        // as the gun (about the same hand point) so the two move as one body, then the same billboard chain as a part
-        if (a.overlay != null) {
-            double[][] ov = plugin.shields() != null ? plugin.shields().overlayView(p) : null;
-            double[][] tf;
-            if (ov == null) tf = hiddenTransform();
-            else {
-                double[][] view = ov;
-                if (st != null && animator().enabled()) view = mul(fromJoml(animator().layer(st, new org.joml.Vector3f((float) pivot[0], (float) pivot[1], (float) pivot[2]), true)), view);
-                if (rigScale() != 1.0) view = mul(scale(rigScale(), rigScale(), rigScale()), view);
-                tf = mul(view, rotY180());
-                for (int k = 0; k < 3; k++) tf[k][3] -= offC[k][0];
-            }
-            if (all || !same(tf, a.overlayLast, tol)) {
-                a.overlayLast = tf;
-                try { NmsDisplay.transform(a.overlay, tf, Math.max(1, duration)); Object pk = NmsDisplay.updatePacket(a.overlay); if (pk != null) packets.add(pk); }
-                catch (Exception e) { plugin.getLogger().warning("Display rig overlay update failed: " + e); }
-            }
         }
         // one bundle: the client applies every part's new transform in the same tick (single packets could straddle a
         // client tick and show half the gun a tick behind the other half)
@@ -673,21 +682,26 @@ final class DisplayRig {
     // ---------------------------------------------------------------- the maths
 
     /** T(hand) T(tr/16) R(rot) S(sc) T(-0.5): the gun's own first-person transform, then vanilla's hand placement. */
-    private double[][] handChain(ModelPoses mp, Viewmodels.Setting vm, double t, org.bukkit.configuration.ConfigurationSection aimPose, double[] pivotOut) {
+    private double[][] handChain(ModelPoses mp, Viewmodels.Setting vm, double t, org.bukkit.configuration.ConfigurationSection aimPose, double[] pivotOut) { return handChain(null, mp, vm, t, aimPose, pivotOut); }
+    private double[][] handChain(Active a, ModelPoses mp, Viewmodels.Setting vm, double t, org.bukkit.configuration.ConfigurationSection aimPose, double[] pivotOut) {
         // hip (t 0): vanilla's hand point (0.56 right, 0.52 down, 0.72 ahead) + the player's /viewmodel offset; aim (t 1): the
         // gun centred under the eye line (display.rig.aim-hand), on top of which the model's aim clip (if any) and the gun's
         // aim-pose adjust apply. In between every term moves by t, so all parts share one rigid transform per step.
+        // 0.41: a shield rig brings its own hand points (shields.yml lowered-hand / raised-hand), no /viewmodel offset, no zoom.
         boolean aiming = t > 0;
         double u = 1 - t;
-        double[] hh = list3("display.rig.hand", new double[]{0.56, -0.52, -0.72}), ha = list3("display.rig.aim-hand", new double[]{0.06, -0.235, -1.1});
+        double[] hh = a != null && a.hipHand != null ? a.hipHand : list3("display.rig.hand", new double[]{0.56, -0.52, -0.72});
+        double[] ha = a != null && a.aimHand != null ? a.aimHand : list3("display.rig.aim-hand", new double[]{0.06, -0.235, -1.1});
+        boolean playerOffset = a == null || a.playerOffset, zoom = a == null || a.zoom;
         double[] h = { hh[0] + (ha[0] - hh[0]) * t, hh[1] + (ha[1] - hh[1]) * t, hh[2] + (ha[2] - hh[2]) * t };
-        double[] off0 = list3("display.rig.offset", new double[]{0, 0, 0});
+        double[] off0 = playerOffset ? list3("display.rig.offset", new double[]{0, 0, 0}) : new double[]{0, 0, 0};
         double[] extra = { off0[0] * u, off0[1] * u, off0[2] * u };
+        double vx = playerOffset ? vm.x : 0, vy = playerOffset ? vm.y : 0, vz = playerOffset ? vm.z : 0;
         // Aiming zooms the client's field of view (the aim.speed-multiplier: fov x (mult + 1) / 2), and the rig is a world
         // entity, so it would be magnified with the world. Everything in the aim placement is pushed out by the inverse, so
         // the gun keeps its screen size and spot: aim-hand is given in un-zoomed view units.
-        double zoomComp = 1.0 + (2.0 / (1.0 + Math.max(0.05, plugin.getConfig().getDouble("aim.speed-multiplier", 0.35))) - 1.0) * t;
-        double[][] tm = translate((h[0] + extra[0] + u * vm.x / 16.0) * zoomComp, (h[1] + extra[1] + u * vm.y / 16.0) * zoomComp, (h[2] + extra[2] - u * vm.z / 16.0) * zoomComp);
+        double zoomComp = zoom ? 1.0 + (2.0 / (1.0 + Math.max(0.05, plugin.getConfig().getDouble("aim.speed-multiplier", 0.35))) - 1.0) * t : 1.0;
+        double[][] tm = translate((h[0] + extra[0] + u * vx / 16.0) * zoomComp, (h[1] + extra[1] + u * vy / 16.0) * zoomComp, (h[2] + extra[2] - u * vz / 16.0) * zoomComp);
         if (pivotOut != null) { pivotOut[0] = tm[0][3]; pivotOut[1] = tm[1][3]; pivotOut[2] = tm[2][3]; }   // the hand point: where the sway layers turn the gun
         if (aiming && aimPose != null) {
             // the gun's aim-state adjust (guns.yml aim-pose / `/firearms pose <gun> aim ...`): offset in sixteenths of a block
@@ -860,6 +874,12 @@ final class DisplayRig {
     }
 
     private double[][] hiddenTransform() { double[][] t = identity(); t[0][0] = t[1][1] = t[2][2] = 0; return t; }
+    /** The same place, nothing drawn: the 3x3 zeroed, the translation kept (a part hides and reappears where it was). */
+    static double[][] zeroScale(double[][] m) {
+        double[][] t = identity();
+        for (int r = 0; r < 3; r++) { for (int c = 0; c < 3; c++) t[r][c] = 0; t[r][3] = m[r][3]; }
+        return t;
+    }
 
     /** Where the rig's origin (the passenger point) sits relative to the eyes, in the camera frame. */
     private double[][] eyeOffsetInCamera(double pitchDeg, boolean sneak) {

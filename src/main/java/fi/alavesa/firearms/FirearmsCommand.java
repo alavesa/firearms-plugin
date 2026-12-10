@@ -94,6 +94,9 @@ public final class FirearmsCommand implements CommandExecutor, TabCompleter {
                 for (AmmoType a : plugin.registry.ammos()) sender.sendMessage(line(dir, a.model(), "ammo " + a.id()));
                 for (ArmorType v : plugin.registry.vests()) sender.sendMessage(line(dir, v.model(), "vest " + v.id() + " (or " + v.model() + ".png icon)"));
                 for (GrenadeType gr : plugin.registry.grenades()) sender.sendMessage(line(dir, gr.model(), "grenade " + gr.id() + " (clips: unpin, throw)"));
+                for (ShieldType sh : plugin.registry.shields()) sender.sendMessage(line(dir, sh.model(), "shield " + sh.id() + " (clips: equip, equip_gun, walk, run, idle; a placeholder is generated when missing)"));
+                for (HelmetType hm : plugin.registry.helmets()) sender.sendMessage(line(dir, hm.model(), "helmet " + hm.id() + " (Display > Head)"));
+                for (AttachmentType at : plugin.registry.attachments()) sender.sendMessage(line(dir, at.model(), "attachment " + at.id() + " (" + at.slot().slot() + "; locator attach)"));
                 for (GunType g : plugin.registry.guns()) {
                     String c = plugin.registry.casingModel(g);
                     if (c != null) sender.sendMessage(line(dir, c, "casing of " + g.id() + (c.equals(g.model() + "_casing") ? " (auto-detected)" : " - or add " + g.model() + "_casing.bbmodel")));
@@ -334,7 +337,7 @@ if (plugin.rig().showing(pl)) sender.sendMessage(Component.text("   locators (0.
         String state = args[2].toLowerCase();
         String base;
         switch (state) {
-            case "lowered", "raised", "lean" -> base = "shields." + sh.id() + ".pose." + state + ".";
+            case "lowered", "raised", "lean" -> base = "shields." + sh.id() + "." + state + "-pose.";   // 0.41: raised-pose is the rig's aim pose for the shield
             case "gun-raised", "gun-lean", "gun_raised", "gun_lean" -> base = "shields." + sh.id() + ".gun." + state.replace('_', '-').substring(4) + ".";
             default -> { return shieldUsage(sender); }
         }
@@ -355,6 +358,7 @@ if (plugin.rig().showing(pl)) sender.sendMessage(Component.text("   locators (0.
             y.save(f);
         } catch (Exception e) { sender.sendMessage(Component.text("Could not write shields.yml: " + e.getMessage(), NamedTextColor.RED)); return true; }
         plugin.registry.load();
+        plugin.rig().refreshAll();
         sender.sendMessage(Component.text(sh.id() + " " + state + ": offset " + fmt(off) + "  rotate " + fmt(rot) + (gunState ? "" : "  scale " + sc) + "  -> saved to shields.yml, live on every rig now", NamedTextColor.GREEN));
         return true;
     }

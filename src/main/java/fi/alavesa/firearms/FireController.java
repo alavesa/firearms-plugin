@@ -602,6 +602,10 @@ public final class FireController implements Listener {
         cancelClip(p);
         plugin.rig().hide(p);
         ItemStack next = p.getInventory().getItem(event.getNewSlot());
+        if (registry.shieldOf(next) != null && plugin.shields() != null) {   // 0.41: a shield alone in the main hand is its own rig
+            plugin.getServer().getScheduler().runTask(plugin, () -> { ItemStack held = p.getInventory().getItem(event.getNewSlot()); if (registry.shieldOf(held) != null) plugin.shields().equipMain(p, held); });
+            return;
+        }
         GunType gun = registry.gunOf(next);
         if (gun == null) return;
         plugin.getServer().getScheduler().runTask(plugin, () -> {
@@ -669,7 +673,7 @@ public final class FireController implements Listener {
         int now = plugin.getServer().getCurrentTick();
         tickRecoil();
         for (Player pl : plugin.getServer().getOnlinePlayers()) {
-            GunType held = registry.gunOf(pl.getInventory().getItemInMainHand());
+            GunType held = registry.rigGunOf(pl.getInventory().getItemInMainHand());   // 0.41: a shield alone in the main hand is a rig too
             if (held != null) lastPos.put(pl.getUniqueId(), pl.getLocation().toVector()); else lastPos.remove(pl.getUniqueId());
             if (held != null && registry.displayMode(held.model()) && !plugin.rig().showing(pl)) plugin.rig().show(pl, held, pl.getInventory().getItemInMainHand());   // given / joined holding it
         }
@@ -892,5 +896,5 @@ public final class FireController implements Listener {
         for (Player p : plugin.getServer().getOnlinePlayers()) { cancelReload(p); cancelClip(p); }
     }
 
-    static List<String> clips() { return Arrays.asList("fire", "reload", "equip", "pump", "inspect", "aim"); }
+    static List<String> clips() { return Arrays.asList("fire", "reload", "equip", "equip_gun", "pump", "inspect", "aim", "walk", "run", "idle"); }
 }

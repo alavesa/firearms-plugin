@@ -51,6 +51,8 @@ public record GunType(
     org.bukkit.configuration.ConfigurationSection light     // 0.38: guns.yml light: per-flashlight beam settings (level, range, smoothing-ticks ...); null = config.yml flashlight:
 ) {
     public boolean isFlashlight() { return "flashlight".equalsIgnoreCase(kind); }
+    /** 0.41: a shield (shields.yml) seen as the rig model it is drawn as: never fires, its "aim" is the raise. */
+    public boolean isShield() { return "shield".equalsIgnoreCase(kind); }
     public boolean rhythm() { return "rhythm".equalsIgnoreCase(fireDetect); }
     public long shotIntervalMs() { return fireRate <= 0 ? 1000 : Math.round(1000.0 / fireRate); }
     public boolean usesMag() { return magId != null && !magId.isEmpty() && !magId.equalsIgnoreCase("none"); }

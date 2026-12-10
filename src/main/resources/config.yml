@@ -323,13 +323,15 @@ shield:
   enabled: true
   raise: toggle            # toggle | hold
   raise-ticks: 5           # the shield comes up / goes down over this many ticks (the gun's stance with it)
-  max-gun-weight: 100      # guns heavier than this (kg, guns.yml weight) cannot be held together with a shield
+  max-gun-weight: 3.0      # guns heavier than this (kg, guns.yml weight PLUS the weight of mounted attachments, 0.41) cannot be
+                           # held together with a shield - a pistol or SMG pairs, a rifle does not; 100 = anything
   fire-while-raised: false # true = the gun fires from behind the shield without leaning (nothing stops the bullets then)
-  hide-vanilla-first-person: true   # the off-hand shield is drawn by the rig; the vanilla left hand draws nothing
+  hide-vanilla-first-person: true   # (0.38 key, kept) the shield is drawn by its rig; since 0.41 sway.hide-vanilla.first-person covers it like a gun
   lean:
     mode: hybrid           # hybrid (hold = lean while held, tap = toggle) | hold | toggle
     release-ticks: 12      # hold: no Q repeat for this long = released (keyboards repeat ~0.5 s after the press at first)
     ticks: 4               # the lean moves over this many ticks
+  sound-equip: minecraft:item.armor.equip_iron   # 0.41: when the shield is drawn (a shield's own equip-sound in shields.yml wins)
   sound-up: minecraft:item.armor.equip_iron
   sound-down: minecraft:item.armor.equip_chain
   sound-block: minecraft:item.shield.block
@@ -463,6 +465,7 @@ anim:
     walk:    [walk, walking, move]
     run:     [run, running, sprint]
     idle:    [idle, breathe, breathing]
+    equip_gun: [equip_gun, equip_paired, equip_with_gun]   # 0.41: a shield drawn next to a gun
     fire:    [fire, shoot, shot, recoil]
     reload:  [reload, rel, mag]
     equip:   [equip, draw, deploy, pull, ready]

@@ -10,24 +10,51 @@ class ShieldAndCrouchTest {
 
     @Test
     void shieldPosesFallBackToTheDefaultsAndReadTheirSection() {
-        ShieldType plain = new ShieldType("riot", "Riot", "shields/riot", 60, 70, true, true, 0, 4, null);
-        double[] raised = plain.pose("raised");
-        assertEquals(7, raised.length);
-        assertArrayEquals(ShieldType.DEF_RAISED_OFF, new double[]{raised[0], raised[1], raised[2]}, 1e-9);
-        assertEquals(1.0, raised[6], 1e-9, "default scale");
+        ShieldType plain = new ShieldType("riot", "Riot", "shields/riot", 60, 70, 105, true, true, 0, 4, 0.6, null);
+        double[] lean = plain.pose("lean");
+        assertEquals(7, lean.length);
+        assertArrayEquals(ShieldType.DEF_LEAN_OFF, new double[]{lean[0], lean[1], lean[2]}, 1e-9);
+        assertEquals(1.0, lean[6], 1e-9, "default scale");
         double[] gun = plain.gunPose("lean");
         assertArrayEquals(ShieldType.DEF_GUN_LEAN_OFF, new double[]{gun[0], gun[1], gun[2]}, 1e-9);
+        // hand points: off hand defaults, main hand mirrored
+        assertArrayEquals(ShieldType.DEF_LOWERED_HAND_OFF, plain.hand(false, true), 1e-9);
+        assertArrayEquals(ShieldType.DEF_RAISED_HAND_MAIN, plain.hand(true, false), 1e-9);
+        assertNull(plain.raisedPose());
 
         YamlConfiguration y = new YamlConfiguration();
-        y.set("pose.raised.offset", java.util.List.of(1.0, 2.0, 3.0));
-        y.set("pose.raised.rotation", java.util.List.of(10.0, 20.0, 30.0));
-        y.set("pose.raised.scale", 1.5);
+        y.set("raised-pose.offset", java.util.List.of(1.0, 2.0, 3.0));
+        y.set("raised-pose.rotation", java.util.List.of(10.0, 20.0, 30.0));
+        y.set("raised-pose.scale", 1.5);
         y.set("gun.raised.offset", java.util.List.of(-1.0, -2.0, -3.0));
-        ShieldType cfg = new ShieldType("riot", "Riot", "shields/riot", 60, 70, true, true, 0, 4, y);
+        y.set("raised-hand", java.util.List.of(-0.2, -0.3, -0.9));
+        ShieldType cfg = new ShieldType("riot", "Riot", "shields/riot", 60, 70, 105, true, true, 0, 4, 0.6, y);
         assertArrayEquals(new double[]{1, 2, 3, 10, 20, 30, 1.5}, cfg.pose("raised"), 1e-9);
+        assertNotNull(cfg.raisedPose());
         assertArrayEquals(new double[]{-1, -2, -3, ShieldType.DEF_GUN_RAISED_ROT[0], ShieldType.DEF_GUN_RAISED_ROT[1], ShieldType.DEF_GUN_RAISED_ROT[2]}, cfg.gunPose("raised"), 1e-9);
-        // a state without its own section keeps the defaults
+        // a state without its own section keeps the defaults; the main-hand raised point is the off-hand one mirrored
         assertArrayEquals(ShieldType.DEF_LEAN_OFF, new double[]{cfg.pose("lean")[0], cfg.pose("lean")[1], cfg.pose("lean")[2]}, 1e-9);
+        assertArrayEquals(new double[]{-0.2, -0.3, -0.9}, cfg.hand(true, true), 1e-9);
+        assertArrayEquals(new double[]{0.2, -0.3, -0.9}, cfg.hand(true, false), 1e-9);
+        // the 0.38 layout (pose.raised) is still read
+        YamlConfiguration old = new YamlConfiguration();
+        old.set("pose.raised.offset", java.util.List.of(5.0, 6.0, 7.0));
+        assertEquals(5.0, new ShieldType("x", "x", "shields/x", 1, 70, 90, true, true, 0, 1, 0.5, old).pose("raised")[0], 1e-9);
+    }
+
+    @Test
+    void thePlaceholderShieldModelIsABlockbenchFileWithTheEquipClips() {
+        var root = ShieldPlaceholderModel.build("riot_shield");
+        assertEquals(3, root.getAsJsonArray("elements").size());
+        assertEquals(1, root.getAsJsonArray("outliner").size());
+        java.util.List<String> names = new java.util.ArrayList<>();
+        for (var a : root.getAsJsonArray("animations")) names.add(a.getAsJsonObject().get("name").getAsString());
+        assertEquals(java.util.List.of("equip", "equip_gun", "walk"), names);
+        var walk = root.getAsJsonArray("animations").get(2).getAsJsonObject();
+        assertEquals("loop", walk.get("loop").getAsString());
+        String bone = root.getAsJsonArray("outliner").get(0).getAsJsonObject().get("uuid").getAsString();
+        assertTrue(walk.getAsJsonObject("animators").has(bone), "the clip animates the one bone");
+        assertEquals("4.10", root.getAsJsonObject("meta").get("format_version").getAsString());
     }
 
     @Test

@@ -18,6 +18,7 @@ final class NmsDisplay {
     private static boolean ok;
     private static String problem = "not initialised";
     private static Constructor<?> itemDisplayCtor, addEntityCtor, setDataCtor, passengersCtor, removeCtor, transformationCtor, matrixCtor;
+    private static Constructor<?> transformationPartsCtor;   // 0.40: (translation, left rotation, scale, right rotation)
     private static Method getUuid, getX, getY, getZ, getType;
     private static Object vec3Zero;
     private static Object itemDisplayType, interactionType, billboardCenter, contextFixed;
@@ -86,6 +87,8 @@ final class NmsDisplay {
             nonDefaultValues = synched.getMethod("getNonDefaultValues");
             packDirty = synched.getMethod("packDirty");
             transformationCtor = transformation.getConstructor(matrix4fc);
+            try { transformationPartsCtor = transformation.getConstructor(Class.forName("org.joml.Vector3fc"), Class.forName("org.joml.Quaternionfc"), Class.forName("org.joml.Vector3fc"), Class.forName("org.joml.Quaternionfc")); }
+            catch (Throwable t) { transformationPartsCtor = null; }
             matrixCtor = matrix4f.getConstructor();
             matrixSet = matrix4f.getMethod("set", float.class, float.class, float.class, float.class, float.class, float.class, float.class, float.class, float.class, float.class, float.class, float.class, float.class, float.class, float.class, float.class);
             // the explicit constructor: the (Entity, int, BlockPos) one takes the POSITION from the BlockPos (it is for paintings),
@@ -156,8 +159,17 @@ final class NmsDisplay {
         return new Part(e, (Integer) getId.invoke(e));
     }
 
-    /** Set the entity's transformation (a 4x4, row-major) and how many ticks the client blends into it. */
+    /** Set the entity's transformation (a 4x4, row-major) and how many ticks the client blends into it. 0.40: the matrix is
+     *  split into translation / rotation / scale by {@link TransformComponents} (consistent from tick to tick) instead of the
+     *  server's SVD, whose left/right rotation split jumped between frames and made parts spin while interpolating. */
     static void transform(Part p, double[][] m, int durationTicks) throws Exception {
+        TransformComponents.Parts c = transformationPartsCtor == null ? null : TransformComponents.of(m);
+        if (c != null && !c.sheared()) {
+            setTransformation.invoke(p.entity, transformationPartsCtor.newInstance(c.translation(), c.rotation(), c.scale(), new org.joml.Quaternionf()));
+            setInterpDuration.invoke(p.entity, durationTicks);
+            setInterpDelay.invoke(p.entity, 0);
+            return;
+        }
         Object mat = matrixCtor.newInstance();
         // joml set(...) takes column-major arguments m00 m01 m02 m03 (first COLUMN) ...
         matrixSet.invoke(mat,

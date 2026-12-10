@@ -273,9 +273,10 @@ client cannot show. Both of Firearms' modes are available per gun, so the team c
 - **Flashlights** (`guns.yml kind: flashlight`) are converted like guns. Extra bone names: `beam` / `light_cone` / `cone` =
   the beam cone, shown only while the light is on, full bright (make it a translucent texture); `lens` / `bulb` / `reflector`
   / `emitter` = lit full bright while on. A `barrel` locator says where the beam leaves.
-- **Shields** (`shields.yml`) are plain static models (`models/shields/<x>.bbmodel`, no animations needed), drawn by the rig in
-  view space from the poses in shields.yml and as the off-hand item in third person (Display > Third person left hand). The
-  first-person left-hand transform of the model is zeroed by the pack: the rig draws it instead.
+- **Shields** (`shields.yml`, 0.41) are rig models like guns: `models/shields/<x>.bbmodel` with clips `equip` (drawn alone),
+  `equip_gun` (drawn next to a gun) and optional `walk` / `run` / `idle` loops; converted in display mode, drawn by the rig in
+  the off hand or the main hand, swayed like the gun. The model's Display > First person is its hip pose; the raise moves it to
+  `raised-hand` + `raised-pose`. No model yet? `/firearms pack` writes a placeholder .bbmodel with those clips to replace.
 - **Attachment mounts on a weapon.** Put a Blockbench **locator** (or an empty group) named `locator_barrel`,
   `locator_grip`, `locator_sight`, `locator_stock` (also `mount_sight`, `sight_mount`, `rail_optic` ...) on the bone that
   carries the slot, where the attachment's connection point should sit, pointing -Z like the gun. It follows that bone through

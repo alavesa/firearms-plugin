@@ -345,7 +345,7 @@ public final class BarrierFreeTriggerController implements Listener {
             boolean holding = gun != null;
             boolean auto = holding && !gun.isFlashlight() && registry.isAuto(held, gun) && !gun.rhythm();
             modifier(p.getAttribute(Attribute.BLOCK_INTERACTION_RANGE), reachKey, auto && mode == Mode.AHEAD && reachBonus != 0 ? reachBonus : 0, AttributeModifier.Operation.ADD_NUMBER);
-            double weight = holding ? -Math.min(0.9, gun.weight() * perKg) : 0;
+            double weight = holding ? -Math.min(0.9, registry.effectiveWeight(held, gun) * perKg) : 0;   // 0.41: attachments weigh too
             modifier(p.getAttribute(Attribute.MOVEMENT_SPEED), weightKey, weight, AttributeModifier.Operation.ADD_SCALAR);
             // No "dip": after a click the client lowers the held item while the melee attack cooldown recovers.
             // A huge attack_speed makes that cooldown instant, so the gun stays up and the fire clip is visible.

@@ -35,6 +35,8 @@ public final class Registry {
     private final Map<String, ArmorType> vests = new LinkedHashMap<>();
     private final Map<String, GrenadeType> grenades = new LinkedHashMap<>();
     private final Map<String, ShieldType> shields = new LinkedHashMap<>();   // 0.38 (shields.yml)
+    /** 0.41: every shield as the GunType the rig, the animator and the pack generator drive it with (kind "shield"). */
+    private final Map<String, GunType> shieldGuns = new LinkedHashMap<>();
     private final Map<String, HelmetType> helmets = new LinkedHashMap<>();   // 0.38 (config.yml helmets:)
     /** 0.40: the raw guns.yml section of every gun (allowed-slots, default-attachments, sound-radius ...). */
     private final Map<String, ConfigurationSection> gunCfg = new HashMap<>();
@@ -82,7 +84,7 @@ public final class Registry {
     // ------------------------------------------------------------------ loading
 
     public void load() {
-        guns.clear(); gunCfg.clear(); mags.clear(); ammo.clear(); anims.clear(); frameStarts.clear(); clipLengths.clear(); displayModels.clear(); vests.clear(); animSounds.clear(); grenades.clear(); clipNames.clear(); skinClassic.clear(); skinSlim.clear(); shields.clear();
+        guns.clear(); gunCfg.clear(); mags.clear(); ammo.clear(); anims.clear(); frameStarts.clear(); clipLengths.clear(); displayModels.clear(); vests.clear(); animSounds.clear(); grenades.clear(); clipNames.clear(); skinClassic.clear(); skinSlim.clear(); shields.clear(); shieldGuns.clear();
         // 0.38: attachments.yml
         attachments.clear(); attachSnap.clear(); attachBarrel.clear();
         File atf = new File(plugin.getDataFolder(), "attachments.yml");
@@ -109,9 +111,12 @@ public final class Registry {
             ConfigurationSection s = shs.getConfigurationSection(id);
             if (s == null) continue;
             String key = id.toLowerCase();
-            shields.put(key, new ShieldType(key, s.getString("name", id), s.getString("model", "shields/" + key).toLowerCase(), Math.max(1, s.getInt("durability", 60)),
-                Math.max(5, Math.min(180, s.getDouble("coverage-degrees", 70))), s.getBoolean("block-melee", true), s.getBoolean("block-projectiles", true),
-                Math.max(0, Math.min(1, s.getDouble("damage-through", 0))), Math.max(0, s.getDouble("weight", 4)), s));
+            double cov = Math.max(5, Math.min(180, s.getDouble("coverage-degrees", 70)));
+            ShieldType sh = new ShieldType(key, s.getString("name", id), s.getString("model", "shields/" + key).toLowerCase(), Math.max(1, s.getInt("durability", 60)),
+                cov, Math.max(cov, Math.min(180, s.getDouble("coverage-alone-degrees", Math.min(180, cov * 1.5)))), s.getBoolean("block-melee", true), s.getBoolean("block-projectiles", true),
+                Math.max(0, Math.min(1, s.getDouble("damage-through", 0))), Math.max(0, s.getDouble("weight", 4)), Math.max(0, s.getDouble("equip-seconds", 0.6)), s);
+            shields.put(key, sh);
+            shieldGuns.put(key, shieldGunType(sh, s));
         }
         File grf = new File(plugin.getDataFolder(), "grenades.yml");
         if (!grf.exists()) plugin.saveResource("grenades.yml", false);
@@ -349,6 +354,33 @@ public final class Registry {
     public java.util.Collection<MagType> mags() { return Collections.unmodifiableCollection(mags.values()); }
     public java.util.Collection<AmmoType> ammos() { return Collections.unmodifiableCollection(ammo.values()); }
     public ShieldType shield(String id) { return id == null ? null : shields.get(id.toLowerCase()); }
+    /** 0.41: the shield as a GunType (kind "shield") for the rig / animator / pack generator; null for an unknown id. */
+    public GunType shieldGun(String id) { return id == null ? null : shieldGuns.get(id.toLowerCase()); }
+    public GunType shieldGunOfModel(String model) { for (GunType g : shieldGuns.values()) if (g.model().equals(model)) return g; return null; }
+    public java.util.Collection<GunType> shieldGuns() { return Collections.unmodifiableCollection(shieldGuns.values()); }
+    /** The GunType the rig draws for this item: a gun, or a shield (kind "shield"); null for anything else. */
+    public GunType rigGunOf(ItemStack it) {
+        GunType g = gunOf(it);
+        if (g != null) return g;
+        ShieldType sh = shieldOf(it);
+        return sh == null ? null : shieldGun(sh.id());
+    }
+    /** A gun or a shield GunType by id (for a rig refresh after a reload). */
+    public GunType gunOrShield(String id) { GunType g = gun(id); return g != null ? g : shieldGun(id); }
+    /** The gun's weight with its attachments (kg): the shield pairing limit and the walk-speed penalty read this (0.41). */
+    public double effectiveWeight(ItemStack item, GunType gun) {
+        if (gun == null) return 0;
+        return gun.weight() + (item == null ? 0 : loadout(item).weight());
+    }
+
+    /** The shield's GunType: the rig and the pack generator see a display-mode "gun" that never fires. The raised-pose is its
+     *  aim-pose; sway / display / anim-names / anim / hide-groups / skip-animations / equip-sound work as in guns.yml. */
+    private GunType shieldGunType(ShieldType sh, ConfigurationSection s) {
+        return new GunType(sh.id(), sh.name(), sh.model(), sh.weight(), false, false, 1, 0, 1, "", "", false, 0, 1, 1, 1, 0, 0, 0, 0, 1, 1, "", 1f,
+            new double[]{0, 0, 0.5}, null, s.getConfigurationSection("display"), "none", new double[]{0, 0, 0.3}, s.getConfigurationSection("arms"), 0, 0,
+            s.getConfigurationSection("anim-names"), s.getConfigurationSection("anim"), "", s.getString("equip-sound", ""), "", sh.equipSeconds(),
+            s.getStringList("hide-groups"), s.getStringList("skip-animations"), 0, "hold", 0, sh.raisedPose(), swaySection(s), "shield", null);
+    }
     public List<String> shieldIds() { return new ArrayList<>(shields.keySet()); }
     public java.util.Collection<ShieldType> shields() { return Collections.unmodifiableCollection(shields.values()); }
     public ShieldType shieldOf(ItemStack it) {

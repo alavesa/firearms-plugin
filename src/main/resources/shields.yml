@@ -1,46 +1,56 @@
-# Shields (0.38). A shield goes in the OFF hand next to a gun (any gun up to config shield.max-gun-weight kg), or alone in
-# the main hand. RIGHT-CLICK raises / lowers it (config shield.raise: toggle, or hold). With the shield up the gun is pulled
-# down behind it and cannot fire; hold Q (the drop key) to LEAN the gun out past the shield's edge and fire (left-click);
-# F (reload) ends the lean and the gun goes back behind the shield to reload. A tap of Q (released before the key starts
-# repeating) toggles the lean instead (config shield.lean.mode).
+# Shields (0.38; rig models since 0.41). A shield goes in the OFF hand next to a gun whose weight (with its attachments) is at
+# most config shield.max-gun-weight kg, or alone in either hand. RIGHT-CLICK raises / lowers it (config shield.raise: toggle,
+# or hold). With the shield up the gun is pulled down behind it and cannot fire; hold Q (the drop key) to LEAN the gun out past
+# the shield's edge and fire; F ends the lean and reloads behind the shield. A tap of Q toggles the lean (config shield.lean.mode).
+# Held alone the shield covers a wider cone (coverage-alone-degrees) and lets nothing through.
 #
-# What a raised shield stops: every bullet, melee hit and projectile that arrives inside the cone of coverage-degrees in
-# front of the holder (the holder's facing, horizontal). Each blocked hit costs durability (a bullet: its round's `ap` from
-# mags.yml, default 1); at 0 the shield breaks and is gone. The item's own durability bar shows what is left.
+# A raised shield stops every bullet, melee hit and projectile inside its cone in front of the holder. Each blocked hit costs
+# durability (a bullet: its round's `ap` from mags.yml); at 0 the shield breaks. The item's durability bar shows what is left.
 #
-#  model       models/shields/<model>.bbmodel (recommended; any name) or models/<model>.bbmodel. Make it in Blockbench
-#              with the handle side toward +Z... what matters is: the model is drawn in VIEW SPACE by the pose below (like a
-#              held item), 16 px = 1 block, centred on the model's (8,8,8). The same model is the off-hand item in third
-#              person (use the Display tab's thirdperson_lefthand for that view). Tune the first-person poses in game:
-#              /firearms shieldpose <shield> lowered|raised|lean offset <r> <u> <f> | rotate <x> <y> <z> | scale <s>
-#              and the gun's stance: /firearms shieldpose <shield> gun-raised|gun-lean offset|rotate ...
-#  pose        where the SHIELD is on screen per state: offset in sixteenths of a block (right, up, forward), rotation XYZ
-#              degrees (X + = top away from you, Y + = turns left, Z + = rolls left), scale
-#  gun         where the GUN goes while the shield is raised / leaned: offset (sixteenths: right, up, back) and rotation
-#              (degrees, same axes as sway: X + = muzzle up, Y + = muzzle left, Z + = roll left) about the hand point
+# THE MODEL is a rig model exactly like a gun's: models/shields/<model>.bbmodel is converted by /firearms pack (parts, clips,
+# poses.bin), drawn by the display rig, swayed with the gun (walk, run, crouch) and animated from the file's own clips:
+#   equip      drawn alone (main hand, or off hand with no gun)      equip_gun  drawn next to a gun (falls back to equip)
+#   walk / run / idle   loops while moving / standing (optional)
+# Both equip clips are stretched to equip-seconds; the shield cannot be raised before it is over. A shield without a model gets a
+# generated placeholder .bbmodel (a board with a handle and those three clips) written to models/shields/ - open it in Blockbench
+# and replace it. /firearms models lists them.
+#
+#  lowered-hand / raised-hand   the shield's hand point in view space (blocks: right, up, back) when lowered / raised, off hand
+#                               (the main hand uses the mirror; lowered-hand-main / raised-hand-main set it explicitly)
+#  raised-pose                  offset (sixteenths: right, up, forward), rotation (degrees), scale about the hand point when
+#                               raised - the shield's aim-pose. Live: /firearms shieldpose <shield> raised offset|rotate|scale ...
+#  lowered-pose / lean-pose     extra offset + rotation while lowered / while leaning out (the shield gives way to the gun)
+#  gun.raised / gun.lean        where the GUN goes behind the raised shield / when leaning: offset (sixteenths: right, up, back),
+#                               rotation (degrees: X + = muzzle up, Y + = muzzle left, Z + = roll left) about its hand point
+#  equip-seconds, equip-sound, weight, sway:, display:, anim-names:, anim:, hide-groups, skip-animations  as in guns.yml
 shields:
   riot:
     name: "&fRiot Shield"
     model: shields/riot_shield
     durability: 60
     coverage-degrees: 70
+    coverage-alone-degrees: 105
     block-melee: true
     block-projectiles: true
     damage-through: 0.0
     weight: 4.0
-    pose:
-      lowered: { offset: [-7, -9, -8],   rotation: [0, 25, 10], scale: 1.0 }
-      raised:  { offset: [-2.5, -2, -7], rotation: [0, 0, 0],   scale: 1.0 }
-      lean:    { offset: [-6, -2, -7],   rotation: [0, 15, 0],  scale: 1.0 }
+    equip-seconds: 0.6
+    lowered-hand: [-0.56, -0.52, -0.72]
+    raised-hand:  [-0.14, -0.30, -0.85]
+    raised-pose:  { offset: [0, 0, 0], rotation: [0, 0, 0], scale: 1.0 }
+    lowered-pose: { offset: [0, 0, 0], rotation: [0, 0, 0] }
+    lean-pose:    { offset: [-3, 0, 0], rotation: [0, 12, 0] }
     gun:
-      raised:  { offset: [1, -4.5, 3],   rotation: [-28, 22, 0] }
-      lean:    { offset: [4, 1, 0],      rotation: [0, -6, 0] }
+      raised:  { offset: [1, -4.5, 3], rotation: [-28, 22, 0] }
+      lean:    { offset: [4, 1, 0],    rotation: [0, -6, 0] }
   ballistic:
     name: "&fBallistic Shield"
     model: shields/ballistic_shield
     durability: 120
     coverage-degrees: 65
+    coverage-alone-degrees: 100
     block-melee: true
     block-projectiles: true
     damage-through: 0.0
     weight: 7.0
+    equip-seconds: 0.9

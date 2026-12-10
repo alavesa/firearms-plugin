@@ -18,7 +18,8 @@
 #            sound-suffix. The ROUND's armour penetration is its mags.yml ammo `ap`.
 #  stats     ... also  radius: <blocks> (shot heard at most this far), sound: <id> (exactly this shot sound), damage, velocity, fire-rate
 #  fits      gun ids, or ["*"] for every gun with that mount
-#  stats     multiplicative deltas (-0.25 = 25 % less): recoil, h-recoil, spread, sway, volume; pitch (added to the shot
+#  stats     multiplicative deltas (-0.25 = 25 % less): recoil, h-recoil, spread, sway, volume; weight (kg ADDED to the gun's
+#            weight, 0.41: the walk-speed penalty and the shield pairing limit count it); pitch (added to the shot
 #            pitch); aim-ticks (added to the sights transition, negative = faster); flash: false (no flash light);
 #            sound-suffix: _suppressed (plays <shot sound>_suppressed when the pack has such an .ogg)
 # In game: /firearms attachments with the gun in hand opens the menu; /firearms give suppressor
@@ -28,7 +29,7 @@ attachments:
     model: attachments/suppressor
     slot: barrel
     fits: ["*"]
-    stats: { recoil: -0.15, h-recoil: -0.1, volume: -0.65, pitch: 0.2, flash: false, sound-suffix: _suppressed }
+    stats: { recoil: -0.15, h-recoil: -0.1, volume: -0.65, pitch: 0.2, flash: false, sound-suffix: _suppressed, weight: 0.5 }
   compensator:
     name: "&fCompensator"
     model: attachments/compensator
@@ -70,7 +71,7 @@ attachments:
     model: attachments/heavy_stock
     slot: stock
     fits: ["*"]
-    stats: { recoil: -0.35, sway: -0.3, aim-ticks: 2 }
+    stats: { recoil: -0.35, sway: -0.3, aim-ticks: 2, weight: 0.8 }
     # a suppressed shot is heard within 25 blocks at most and shows no muzzle flash (flash: false); sound: plays that file instead
   # (stats of the suppressor above: add  radius: 25  and  sound: firearms:attachments.suppressor_fire  once the .ogg is in the pack)
 

@@ -80,7 +80,7 @@ public final class PackGenerator {
         final List<String> locatorNames = new ArrayList<>(); final List<Integer> locatorRoles = new ArrayList<>(); final List<double[]> locatorData = new ArrayList<>();
     }
     /** Clip keys the plugin can play; animations mapping to anything else are not baked (anim.bake-unknown: true bakes them anyway). */
-    private static final java.util.Set<String> KNOWN_CLIPS = java.util.Set.of("fire", "reload", "equip", "pump", "inspect", "aim", "unpin", "throw", "walk", "run", "idle");
+    private static final java.util.Set<String> KNOWN_CLIPS = java.util.Set.of("fire", "reload", "equip", "equip_gun", "pump", "inspect", "aim", "unpin", "throw", "walk", "run", "idle");
     /** 0.38: cmd strings whose items-file case carries the rig marker tint (the shield's rig copy). */
     private final java.util.Set<String> rigMarked = new LinkedHashSet<>();
     private final Map<String, Map<String, String>> clipNameIndex = new LinkedHashMap<>();   // model -> clip key -> animation name
@@ -140,7 +140,7 @@ public final class PackGenerator {
         Set<String> casingModels = new LinkedHashSet<>();
         for (GunType g : registry.guns()) { String c = registry.casingModel(g); if (c != null) casingModels.add(c); }
         for (String c : casingModels) model(dir, c, "casing", done);
-        for (ShieldType sh : registry.shields()) model(dir, sh.model(), "shield", done);   // 0.38
+        for (ShieldType sh : registry.shields()) { ShieldPlaceholderModel.ensure(new File(dir, sh.model() + ".bbmodel"), sh, warnings, report); model(dir, sh.model(), "shield", done); }   // 0.38 / 0.41: a rig model
         for (HelmetType hm : registry.helmets()) model(dir, hm.model(), "helmet", done);   // 0.38
         for (AttachmentType at : registry.attachments()) model(dir, at.model(), "attachment", done);   // 0.38
         if (plugin.getConfig().getBoolean("pack.standalone-models", true)) standaloneModels(dir, done);
@@ -791,6 +791,7 @@ public final class PackGenerator {
         currentName = name;
         currentKind = kind;
         if (kind.equals("gun")) for (GunType g : registry.guns()) if (g.model().equals(name)) { currentGun = g; break; }
+        if (kind.equals("shield")) currentGun = registry.shieldGunOfModel(name);   // 0.41: a shield is converted like a gun (display mode, clips, poses.bin)
         File bb = new File(dir, name + ".bbmodel");
         if (bb.exists()) {
             // Everything a conversion adds is rolled back if it fails half-way: a model that threw after writing some
@@ -825,7 +826,7 @@ public final class PackGenerator {
         boolean hideLeft = plugin.getConfig().getBoolean("shield.hide-vanilla-first-person", true);
         for (var e : new ArrayList<>(cmdToModel.entrySet())) {
             String kind = cmdKind.get(e.getKey());
-            if (!"shield".equals(kind) && !"attachment".equals(kind)) continue;
+            if (!"attachment".equals(kind)) continue;   // 0.41: shields are rig models of their own now (parts carry the marker like a gun's)
             String path = e.getValue(), src = "assets/" + NS + "/models/item/" + path + ".json";
             byte[] bytes = files.get(src);
             if (bytes == null) continue;
@@ -1715,7 +1716,12 @@ public final class PackGenerator {
         }
 
         // --- display
-        JsonObject display = root.has("display") ? displayFrom(root.getAsJsonObject("display"), 1.0 / scale) : defaultDisplay(1.0 / scale);
+        // 0.40: the fit moved the model's centre to (8,8,8) (shift SH) besides scaling it - a display translation written for the
+        // original coordinates has to move by the same amount, turned and scaled like the model, or the whole gun lands off
+        // its hand (the "entire model translated wrongly" of big TaCZ exports; 0.37-0.39 compensated the scale only)
+        double[] fitShift = {SH[0] + 8 * (S - 1), SH[1] + 8 * (S - 1), SH[2] + 8 * (S - 1)};
+        JsonObject display = displayFrom(root.has("display") ? root.getAsJsonObject("display") : new JsonObject(), 1.0 / scale, fitShift);   // the defaults get the shift too
+        if (Math.abs(fitShift[0]) + Math.abs(fitShift[1]) + Math.abs(fitShift[2]) > 1e-6) report.add(name + ": fit shift " + r1(fitShift[0]) + ", " + r1(fitShift[1]) + ", " + r1(fitShift[2]) + " px folded into every display translation");
         org.bukkit.configuration.ConfigurationSection ov = displayOverride(name);
         if (ov != null) {
             for (String key : ov.getKeys(false)) {
@@ -2158,6 +2164,7 @@ public final class PackGenerator {
         DEFAULT_NAMES.put("throw", List.of("throw", "toss", "lob"));
         DEFAULT_NAMES.put("fire", List.of("fire", "shoot", "shot", "recoil"));
         DEFAULT_NAMES.put("reload", List.of("reload", "rel", "mag"));
+        DEFAULT_NAMES.put("equip_gun", List.of("equip_gun", "equip_paired", "equip_with_gun", "draw_gun"));   // 0.41: a shield drawn next to a gun
         DEFAULT_NAMES.put("equip", List.of("equip", "draw", "deploy", "pull", "ready"));
         DEFAULT_NAMES.put("pump", List.of("pump", "rack", "cock", "bolt", "cycle"));
         DEFAULT_NAMES.put("inspect", List.of("inspect", "look", "check"));
@@ -3131,16 +3138,32 @@ public final class PackGenerator {
         }
     }
 
-    private static JsonObject displayFrom(JsonObject bbDisplay, double comp) {
+    private static JsonObject displayFrom(JsonObject bbDisplay, double comp) { return displayFrom(bbDisplay, comp, new double[]{0, 0, 0}); }
+    /**
+     * The model's display transforms with the fit undone: scale x comp (= 1/S), and the translation moved by -R S(sc') D for
+     * the fit shift D (px): the client draws T(tr) R S(sc) (v/16 - 1/2); with the fitted v' = S v + SH that is
+     * T(tr - R S(sc/S) D) R S(sc/S) (v'/16 - 1/2), D = SH + 8 (S - 1). Display rotations are XYZ Euler (DisplayRig.rotXYZ).
+     */
+    private static JsonObject displayFrom(JsonObject bbDisplay, double comp, double[] fitShift) {
         JsonObject d = defaultDisplay(comp);
-        for (var en : bbDisplay.entrySet()) {
-            if (!en.getValue().isJsonObject()) continue;
-            JsonObject o = en.getValue().getAsJsonObject();
+        boolean shifted = fitShift != null && (fitShift[0] != 0 || fitShift[1] != 0 || fitShift[2] != 0);
+        java.util.Set<String> keys = new LinkedHashSet<>(bbDisplay.keySet());
+        if (shifted) keys.addAll(d.keySet());   // a default transform (no display block in the file) needs the shift as well
+        for (String key : keys) {
+            boolean own = bbDisplay.has(key) && bbDisplay.get(key).isJsonObject();
+            if (!own && !(d.has(key) && d.get(key).isJsonObject())) continue;
+            JsonObject o = own ? bbDisplay.getAsJsonObject(key) : d.getAsJsonObject(key);
             double[] r = o.has("rotation") ? vec(o.get("rotation")) : new double[]{0, 0, 0};
             double[] tr = o.has("translation") ? vec(o.get("translation")) : new double[]{0, 0, 0};
             double[] sc = o.has("scale") ? vec(o.get("scale")) : new double[]{1, 1, 1};
-            for (int i = 0; i < 3; i++) { sc[i] = Math.min(4, sc[i] * comp); tr[i] = clamp80(tr[i]); }
-            d.add(en.getKey(), transform(r, tr, sc));
+            if (own) for (int i = 0; i < 3; i++) sc[i] = Math.min(4, sc[i] * comp);   // the defaults already carry comp
+            if (fitShift != null && (fitShift[0] != 0 || fitShift[1] != 0 || fitShift[2] != 0)) {
+                double[][] R = DisplayRig.rotXYZ(r);
+                double[] sd = {sc[0] * fitShift[0], sc[1] * fitShift[1], sc[2] * fitShift[2]};
+                for (int i = 0; i < 3; i++) tr[i] -= R[i][0] * sd[0] + R[i][1] * sd[1] + R[i][2] * sd[2];
+            }
+            for (int i = 0; i < 3; i++) tr[i] = clamp80(tr[i]);
+            d.add(key, transform(r, tr, sc));
         }
         return d;
     }

@@ -79,6 +79,39 @@ the gun glides onto the sights. A reload started while aiming keeps the aim (the
 sight); a reload started from the hip cannot be aimed through until it is done. On the sights the gun is dead still
 (0.36, `sway.aim-multiplier` 0): no breathing, no walk or run sway; reload and inspect still play.
 
+## 0.41: the glitching parts, the flying flash cube, the mistranslated model; shields as rig models
+
+**Parts spinning during animations** (the rifle's hand bones, anything that turns past 180 degrees): the server built the
+display transformation from our matrix with `Transformation(Matrix4f)`, an SVD that splits the rotation into a LEFT and a
+RIGHT part around the scale. For the same physical pose that split can come out differently from one tick to the next
+(the axes of a non-uniform scale permute, the pair swaps), and the client interpolates the four components separately -
+between two such frames a part wheeled round on its own. Every rig matrix is a rotation times a per-axis scale, so the
+split is unambiguous: 0.41 decomposes it itself (`TransformComponents`: rotation = the normalised columns, scale = their
+lengths, mirror into the x scale, right rotation identity) and sends the components. A sheared matrix (a non-uniform bone
+scale under a rotated child, rare) falls back to the matrix path.
+
+**The flying flash cube, the cartridge shooting out of the barrel**: a hidden part (the flash off its frame, the bullet a
+reload scales in, the beam of a lamp that is off) was sent as "scale 0 at the rig's origin" - the camera - and blended over
+the tick, so a part appearing lerped from the eye to its place and a part vanishing flew back. Now a hidden part stays
+where it last was at scale 0, and every change of visibility goes out with interpolation 0.
+
+**The whole gun off its hand** (big TaCZ exports): a model outside the Java range [-16, 32] is scaled AND shifted so its
+centre lands on (8,8,8); the display translation (written for the original coordinates) was corrected for the scale only.
+0.41 folds the shift into every display translation: `tr' = tr - R·S(sc/S)·D`, `D = SH + 8(S - 1)` (pack report: "fit shift").
+If the shotgun still looks wrong after this, send the .bbmodel - it was never on this machine.
+
+**Shields are rig models** (shields.yml, `/firearms models` lists them). The 0.38 overlay with config poses is gone: a
+shield's .bbmodel is converted exactly like a gun's (display mode, parts, clips, poses.bin), drawn by the rig in the OFF
+hand next to a gun (a second rig with its own spacer) or in the MAIN hand on its own, swayed with the gun by the animator
+(walk, run, crouch roll - one body), with the model's own `walk` / `run` / `idle` loops. Drawing it plays its equip animation,
+`equip_gun` next to a gun and `equip` alone, stretched to `equip-seconds`, during which it cannot be raised. The raise is the
+rig's hip-to-aim move between `lowered-hand` and `raised-hand` with `raised-pose` on top (edit live with `/firearms shieldpose`);
+`lowered-pose` / `lean-pose` are an extra layer. A shield without a model gets a generated placeholder .bbmodel (board, handle,
+the three clips) in models/shields/ to replace. **Pairing**: a gun may be held with a shield only while its weight WITH its
+attachments (`weight` in attachments.yml stats) is at most `shield.max-gun-weight` (now 3 kg: pistol and SMG yes, rifle no);
+the walk-speed penalty counts attachment weight too. **Alone**: a shield in either hand without a gun covers
+`coverage-alone-degrees` (wider) and lets nothing through.
+
 ## 0.38: shields, flashlights, attachments, helmets and SCP:CB vests, indoor reverb, the rig watchdog
 
 **The gun that stayed behind** ("when walking or running the gun may stop moving with the player and stay in one
