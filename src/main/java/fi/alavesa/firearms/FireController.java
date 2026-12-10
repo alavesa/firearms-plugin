@@ -163,22 +163,38 @@ public final class FireController implements Listener {
             p.playSound(p.getLocation(), gun.emptySound() == null || gun.emptySound().isEmpty() ? "minecraft:block.dispenser.fail" : gun.emptySound(), 0.8f, 1.6f);
             return;
         }
-        nextShotAt.put(id, now + gun.shotIntervalMs());
+        AttachmentType.Loadout lo = registry.loadout(item);   // 0.38: the attachments' effect on this shot (0.40: + the caliber kit)
+        nextShotAt.put(id, now + Math.max(20, Math.round(gun.shotIntervalMs() / lo.fireRate())));
         lastShotTick.put(id, (long) plugin.getServer().getCurrentTick());
         registry.setRounds(item, rounds - 1, capacity(item, gun));
-        AttachmentType.Loadout lo = registry.loadout(item);   // 0.38: the attachments' effect on this shot
         String shot = gun.sound() == null || gun.sound().isEmpty() || gun.sound().startsWith("minecraft:") ? registry.modelSound(gun.model(), "gunshot") : null;
         String soundId = shot != null ? shot : gun.sound();
-        if (!lo.soundSuffix().isEmpty() && registry.hasSound(soundId + lo.soundSuffix())) soundId = soundId + lo.soundSuffix();   // a suppressor's own report
+        if (!lo.soundSuffix().isEmpty() && registry.hasSound(soundId + lo.soundSuffix())) soundId = soundId + lo.soundSuffix();   // a suppressor's / a caliber's own report
+        var gcfg = registry.gunSection(gun);
+        if (!lo.sound().isEmpty() && registry.hasSound(lo.sound())) soundId = lo.sound();                               // the attachment names its own sound
+        else if (!lo.soundSuffix().isEmpty() && gcfg != null && gcfg.getString("sound" + lo.soundSuffix(), "").length() > 0 && registry.hasSound(gcfg.getString("sound" + lo.soundSuffix()))) soundId = gcfg.getString("sound" + lo.soundSuffix());   // guns.yml sound_suppressed: firearms:<weapon>.fire_suppressed
+        float vol = shotVolume(gun, lo);
         // 0.38: indoors the reverb variant of the shot plays (Acoustics), outdoors the plain one
-        if (plugin.acoustics() != null) plugin.acoustics().play(p, p.getLocation(), soundId, (float) (1.2f * lo.volume()), (float) (gun.pitch() + lo.pitch()));
-        else p.getWorld().playSound(p.getLocation(), soundId, (float) (1.2f * lo.volume()), (float) (gun.pitch() + lo.pitch()));
+        if (plugin.acoustics() != null) plugin.acoustics().play(p, p.getLocation(), soundId, vol, (float) (gun.pitch() + lo.pitch()));
+        else p.getWorld().playSound(p.getLocation(), soundId, vol, (float) (gun.pitch() + lo.pitch()));
         Vector aim = p.getEyeLocation().getDirection();
-        for (int i = 0; i < gun.pellets(); i++) ballistics.fire(p, gun, spread(p, gun, lo), 1.0, lo.flash());
+        ballistics.shotContext(registry.shotAmmo(gun, item), lo.velocity());
+        try { for (int i = 0; i < gun.pellets(); i++) ballistics.fire(p, gun, spread(p, gun, lo), lo.damage(), lo.flash()); }
+        finally { ballistics.shotContext(null, 1.0); }
         if (registry.casingModel(gun) != null) casings.eject(p, gun, aim);
         recoil(p, gun, lo);
         knockback(p, gun, aim);
         playClip(p, gun, item, "fire");
+    }
+
+    /** The shot's sound volume. A sound is audible to 16 blocks x volume, so the audible RADIUS is the volume: the gun's base radius
+     *  (guns.yml {@code sound-radius}, config {@code sound.radius}, default 19.2 = the old 1.2) times the attachments' loudness,
+     *  capped by the quietest mounted part's {@code radius} (a suppressor: {@code radius: 25}). */
+    float shotVolume(GunType gun, AttachmentType.Loadout lo) {
+        double base = registry.gunSection(gun) != null && registry.gunSection(gun).contains("sound-radius") ? registry.gunSection(gun).getDouble("sound-radius") : plugin.getConfig().getDouble("sound.radius", 19.2);
+        double radius = base * lo.volume();
+        if (lo.radius() > 0) radius = Math.min(radius, lo.radius());
+        return (float) Math.max(0.05, radius / 16.0);
     }
 
     /** Knockback on the shooter. Standing still: a short push back against the aim. Moving: NO push at all (a
@@ -314,6 +330,7 @@ public final class FireController implements Listener {
         event.setCancelled(true);
         Integer du = drawUntil.get(p.getUniqueId());
         if (du != null && plugin.getServer().getCurrentTick() < du) return;   // still drawing: no reload, no inspect
+        if (p.isSneaking() && plugin.flashlights() != null && plugin.flashlights().toggleSide(p)) return;   // 0.40: sneak + F = the rail flashlight on / off
         if (plugin.shields() != null) plugin.shields().stopLean(p);   // 0.38: F ends the lean - the gun reloads behind the shield
         if (gun.isFlashlight()) {   // nothing to load: F is the inspect
             playClip(p, gun, item, registry.pickVariant(gun.model(), "inspect", false, healthFraction(p)));
@@ -330,6 +347,46 @@ public final class FireController implements Listener {
         }
     }
 
+    /** 0.40: an AMMO_CONVERSION kit went on or off (or any change of what the gun accepts): whatever is loaded no longer fits, so
+     *  the magazine comes back to the inventory with its rounds (a pump gun's rounds as loose ammo) and the gun is set up empty for
+     *  the new caliber - capacity of its first accepted magazine. Nothing is lost, nothing stays loaded in a wrong caliber. */
+    public void caliberChanged(Player p, ItemStack held, GunType gun) {
+        cancelReload(p);
+        PlayerInventory inv = p.getInventory();
+        var meta = held.getItemMeta();
+        var pdc = meta.getPersistentDataContainer();
+        int rounds = registry.rounds(held);
+        List<String> accepted = registry.acceptedMags(gun, held);
+        List<ItemStack> back = new ArrayList<>();
+        if (gun.usesMag() && !gun.pumpAction()) {
+            String have = pdc.get(magTypeKey, PersistentDataType.STRING);
+            if (have != null && accepted.contains(have)) return;   // same magazine family: nothing to do
+            MagType old = have == null ? null : registry.mag(have);
+            if (old != null) back.add(registry.buildMag(old, rounds));
+            MagType next = accepted.isEmpty() ? null : registry.mag(accepted.get(0));
+            if (next == null) return;
+            pdc.set(magTypeKey, PersistentDataType.STRING, next.id());
+            pdc.set(capKey, PersistentDataType.INTEGER, next.capacity());
+            held.setItemMeta(meta);
+            registry.setRounds(held, 0, next.capacity());
+        } else {
+            String oldAmmo = registry.shotAmmo(gun, null);
+            // pump / tube gun: the rounds in the tube were of the previous caliber
+            AmmoType old = registry.ammo(oldAmmo);
+            String key = "ammo_loaded";
+            String loaded = pdc.get(new org.bukkit.NamespacedKey(plugin, key), PersistentDataType.STRING);
+            if (loaded != null) old = registry.ammo(loaded);
+            String now = registry.acceptedAmmo(gun, held);
+            if (loaded != null ? loaded.equals(now) : now.equals(gun.ammoId())) { pdc.set(new org.bukkit.NamespacedKey(plugin, key), PersistentDataType.STRING, now); held.setItemMeta(meta); return; }
+            if (old != null && rounds > 0) back.add(registry.buildAmmo(old, rounds));
+            pdc.set(new org.bukkit.NamespacedKey(plugin, key), PersistentDataType.STRING, now);
+            held.setItemMeta(meta);
+            registry.setRounds(held, 0, gun.magazine());
+        }
+        for (ItemStack b : back) inv.addItem(b).values().forEach(l -> p.getWorld().dropItemNaturally(p.getLocation(), l));
+        p.sendActionBar(Component.text("Caliber changed: " + (back.isEmpty() ? "empty" : "old rounds returned to your inventory"), NamedTextColor.YELLOW));
+    }
+
     private List<String> magIds(GunType gun) {
         List<String> out = new ArrayList<>();
         for (String s : gun.magId().split(",")) if (!s.isBlank()) out.add(s.trim().toLowerCase());
@@ -340,7 +397,7 @@ public final class FireController implements Listener {
         UUID id = p.getUniqueId();
         if (reloadingMag.contains(id) || reloadingPump.contains(id)) return false;
         PlayerInventory inv = p.getInventory();
-        List<String> accepted = magIds(gun);
+        List<String> accepted = registry.acceptedMags(gun, item);
         int bestSlot = -1, bestRounds = -1;
         for (int i = 0; i < inv.getSize(); i++) {
             ItemStack it = inv.getItem(i);
@@ -400,7 +457,7 @@ public final class FireController implements Listener {
     private boolean startPumpReload(Player p, GunType gun, ItemStack item) {
         UUID id = p.getUniqueId();
         if (reloadingMag.contains(id) || reloadingPump.contains(id)) return false;
-        AmmoType ammo = registry.ammo(gun.ammoId());
+        AmmoType ammo = registry.ammo(registry.acceptedAmmo(gun, item));
         if (ammo == null) { p.sendActionBar(Component.text("This gun has no ammo type configured", NamedTextColor.RED)); return false; }
         if (registry.rounds(item) >= gun.magazine()) return false;
         if (takeAmmo(p, ammo, 0) <= 0) { p.sendActionBar(Component.text("No " + plain(ammo.name()), NamedTextColor.GRAY)); return false; }
@@ -785,7 +842,8 @@ public final class FireController implements Listener {
             if (g == null) continue;
             ItemStack migrated = registry.migrateGun(it, g);   // old brick-based guns -> crossbow guns
             if (migrated != null) { registry.applySkin(migrated, g, p); inv.setItem(i, migrated); continue; }
-            if (registry.applySkin(it, g, p)) inv.setItem(i, it);
+            boolean fixed = registry.ensureCharged(it) | registry.ensureDefaults(it, g);   // 0.40: lost charge, stock parts of older guns
+            if (registry.applySkin(it, g, p) || fixed) inv.setItem(i, it);
         }
         // a rig already on screen keeps clones of the stack: give its hand parts the new colours at once
         if (plugin.rig() != null && plugin.rig().showing(p)) plugin.rig().refreshItems(p, inv.getItemInMainHand());
@@ -794,12 +852,28 @@ public final class FireController implements Listener {
     /** The gun is a charged crossbow for its pose only: it must never actually loose the bolt. */
     @EventHandler(ignoreCancelled = true)
     public void onBowShoot(org.bukkit.event.entity.EntityShootBowEvent event) {
-        if (registry.gunOf(event.getBow()) != null) event.setCancelled(true);
+        if (registry.gunOf(event.getBow()) == null) return;
+        event.setCancelled(true);
+        if (event.getEntity() instanceof Player p) recharge(p);   // 0.40: the vanilla use discharged it - put the dummy bolt back
+    }
+
+    /** The dummy bolt of a held gun, restored now and a tick later (the vanilla use clears it after the event returns). */
+    private void recharge(Player p) {
+        Runnable fix = () -> {
+            if (!p.isOnline()) return;
+            ItemStack main = p.getInventory().getItemInMainHand(), off = p.getInventory().getItemInOffHand();
+            if (registry.ensureCharged(main)) p.getInventory().setItemInMainHand(main);
+            if (registry.ensureCharged(off)) p.getInventory().setItemInOffHand(off);
+        };
+        fix.run();
+        plugin.getServer().getScheduler().runTask(plugin, fix);
     }
 
     @EventHandler(ignoreCancelled = true)
     public void onCrossbowLoad(io.papermc.paper.event.entity.EntityLoadCrossbowEvent event) {
-        if (registry.gunOf(event.getCrossbow()) != null) event.setCancelled(true);
+        if (registry.gunOf(event.getCrossbow()) == null) return;
+        event.setCancelled(true);
+        if (event.getEntity() instanceof Player p) recharge(p);
     }
 
     private void cancelClip(Player p) {

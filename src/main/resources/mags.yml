@@ -10,7 +10,11 @@ ammo:
   round_556:   { name: "&75.56 Round",    model: round_556,   stack: 64, ap: 2 }
   round_762:   { name: "&77.62 Round",    model: round_762,   stack: 64, ap: 3 }
   shell_12ga:  { name: "&712ga Shell",    model: shell_12ga,  stack: 32, ap: 1 }
+  round_45acp: { name: "&7.45 ACP Round", model: round_45acp, stack: 64, ap: 1.5 }
+  round_57x28: { name: "&75.7x28mm Round", model: round_57x28, stack: 64, ap: 4 }
 mags:
   mag_9mm:  { name: "&f9mm Magazine",   ammo: round_9mm, capacity: 30, model: mag_9mm }
   mag_556:  { name: "&f5.56 Magazine",  ammo: round_556, capacity: 30, model: mag_556 }
   mag_762:  { name: "&f7.62 Magazine",  ammo: round_762, capacity: 5,  model: mag_762 }
+  mag_45acp:  { name: "&f.45 ACP Magazine",  ammo: round_45acp, capacity: 12, model: mag_45acp }
+  mag_57x28:  { name: "&f5.7x28mm Magazine", ammo: round_57x28, capacity: 30, model: mag_57x28 }

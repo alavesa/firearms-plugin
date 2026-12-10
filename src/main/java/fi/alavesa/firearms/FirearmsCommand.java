@@ -158,6 +158,11 @@ if (plugin.rig().showing(pl)) sender.sendMessage(Component.text("   locators (0.
                 sender.sendMessage(Component.text("docs/VIEWMODEL.md explains each line.", NamedTextColor.DARK_GRAY));
                 return true;
             }
+            case "light" -> {   // 0.40: the rail flashlight of the gun in hand on / off (the same as sneak + F)
+                if (!(sender instanceof Player pl)) { sender.sendMessage(Component.text("In game only.", NamedTextColor.RED)); return true; }
+                if (plugin.flashlights() == null || !plugin.flashlights().toggleSide(pl)) sender.sendMessage(Component.text("Hold a gun with a rail flashlight in its SIDE slot.", NamedTextColor.YELLOW));
+                return true;
+            }
             case "attachments", "attach", "mods" -> {   // 0.38: the weapon modification menu for the gun in hand
                 if (!(sender instanceof Player pl)) { sender.sendMessage(Component.text("In game only.", NamedTextColor.RED)); return true; }
                 if (plugin.attachmentMenu() == null || !plugin.attachmentMenu().open(pl)) sender.sendMessage(Component.text("Hold a gun to open its attachment menu.", NamedTextColor.YELLOW));
@@ -385,7 +390,7 @@ if (plugin.rig().showing(pl)) sender.sendMessage(Component.text("   locators (0.
 
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
-        if (args.length == 1) return filter(Stream.of("list", "give", "attachments", "pose", "shieldpose", "models", "pack", "check", "host", "clips", "reload", "version", "bobbing", "hold", "rig", "mode"), args[0]);
+        if (args.length == 1) return filter(Stream.of("list", "give", "attachments", "light", "pose", "shieldpose", "models", "pack", "check", "host", "clips", "reload", "version", "bobbing", "hold", "rig", "mode"), args[0]);
         if (args[0].equalsIgnoreCase("shieldpose") || args[0].equalsIgnoreCase("shield")) {
             if (args.length == 2) return filter(plugin.registry.shieldIds().stream(), args[1]);
             if (args.length == 3) return filter(Stream.of("lowered", "raised", "lean", "gun-raised", "gun-lean"), args[2]);

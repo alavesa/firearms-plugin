@@ -140,7 +140,7 @@ tip. Stats are multiplicative deltas on recoil, side recoil, spread, sway, loudn
 and a shot `sound-suffix` (`_suppressed` plays `<shot>_suppressed` when the pack has it). The menu is
 `/firearms attachments` with the gun in hand: a 26.3 dialog with one dropdown per slot (what is mounted + every compatible
 attachment in the inventory) and the loadout's stat preview; Apply moves items between inventory and gun and the rig
-re-attaches at once. **NxGUI:** no NxGUI API exists on this build, so the menu is the server's own dialog; the plugin
+re-attaches at once. **0.40:** six slots (BARREL, GRIP, SIGHT, STOCK, SIDE, AMMO_CONVERSION), per-weapon `allowed-slots`, stock parts (`default-attachments`), rail flashlights, caliber kits - see `ATTACHMENTS_AND_MODELS_GUIDE.md`. **NxGUI:** no NxGUI API exists on this build, so the menu is the server's own dialog; the plugin
 soft-depends on NxGUI and logs when it is present.
 
 **Helmets and SCP:CB vests** (`config.yml helmets:` / `armor:`). Vests give NO extra health any more. A vest covers the

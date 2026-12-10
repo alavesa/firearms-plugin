@@ -388,6 +388,9 @@ flashlight:
 # (or an empty group of that name) on the bone that carries them; the attachment .bbmodel has a locator `attach` at its
 # connection point. The rig snaps the attachment's frame onto the mount's frame every tick, on the live bone, in the
 # same packet bundle as the gun. A barrel attachment with its own `barrel` locator becomes the shot's origin.
+sound:
+  radius: 19.2            # blocks a shot is heard at (volume = radius / 16); guns.yml sound-radius overrides per gun. 0.40: a suppressor's stats radius caps it
+
 attachments:
   enabled: true
   sound: minecraft:block.iron_trapdoor.close

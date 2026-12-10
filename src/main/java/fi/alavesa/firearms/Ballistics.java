@@ -57,7 +57,7 @@ public final class Ballistics {
 
     private static final class Bullet {
         final Player shooter; final GunType gun; final double dmgMult;
-        Location pos; Vector vel; double traveled;
+        Location pos; Vector vel; double traveled; String ammo;
         Bullet(Player s, GunType g, Location p, Vector v, double m) { shooter = s; gun = g; pos = p; vel = v; dmgMult = m; }
     }
 
@@ -106,6 +106,17 @@ public final class Ballistics {
      * `ballistics.origin: eye` restores the 0.36 ray from the eye.
      */
     public void fire(Player shooter, GunType gun, Vector dir, double dmgMult) { fire(shooter, gun, dir, dmgMult, true); }
+
+    /** 0.40: the round of the shot being resolved (a caliber kit changes it) and the muzzle-velocity multiplier of the shot being
+     *  fired; main thread only, set by the FireController around fire(), restored per bullet in step(). Null / 1 = the gun's own. */
+    private String ammoCtx; private double velocityCtx = 1.0;
+    public void shotContext(String ammoId, double velocity) { ammoCtx = ammoId == null || ammoId.isEmpty() ? null : ammoId; velocityCtx = velocity <= 0 ? 1.0 : velocity; }
+    private String ammoIdOf(GunType gun) {
+        if (ammoCtx != null) return ammoCtx;
+        if (!gun.usesMag()) return gun.ammoId();
+        MagType m = registry.mag(gun.magId().split(",")[0].trim());
+        return m != null ? m.ammoId() : "";
+    }
     /** {@code flashLight} false (0.38: a suppressor) = no muzzle-flash light block. */
     public void fire(Player shooter, GunType gun, Vector dir, double dmgMult, boolean flashLight) {
         Location eye = shooter.getEyeLocation();
@@ -129,7 +140,9 @@ public final class Ballistics {
         if (hit != null) { resolve(hit, shooter, gun, hit.dist, dmgMult); return; }
         if (gun.range() <= gun.hitscanRange()) return;
         // Projectile phase: continue from the end of the hitscan as a slowing, dropping ray bullet.
-        bullets.add(new Bullet(shooter, gun, end.clone(), rayDir.clone().multiply(Math.max(0.5, gun.speed())), dmgMult));
+        Bullet bu = new Bullet(shooter, gun, end.clone(), rayDir.clone().multiply(Math.max(0.5, gun.speed() * velocityCtx)), dmgMult);
+        bu.ammo = ammoCtx;
+        bullets.add(bu);
     }
 
     /** Every tick: step the live projectiles. */
@@ -144,7 +157,8 @@ public final class Ballistics {
             Hit hit = trace(b.pos, dir, step, b.shooter);
             if (hit != null) {
                 tracer(b.pos, hit.point);
-                resolve(hit, b.shooter, b.gun, b.gun.hitscanRange() + b.traveled + hit.dist, b.dmgMult);
+                String keep = ammoCtx; ammoCtx = b.ammo;
+                try { resolve(hit, b.shooter, b.gun, b.gun.hitscanRange() + b.traveled + hit.dist, b.dmgMult); } finally { ammoCtx = keep; }
                 it.remove();
                 continue;
             }
@@ -166,7 +180,7 @@ public final class Ballistics {
             // FirearmsVehicleHitEvent carries the point, the direction, the round - and may take it over (cancel)
             if (vehicleLike(hit.entity)) {
                 double amount = gun.damage() * dmgMult * f * plugin.getConfig().getDouble("damage.vehicle-multiplier", 1.0);
-                String ammoId = gun.usesMag() ? (registry.mag(gun.magId().split(",")[0].trim()) != null ? registry.mag(gun.magId().split(",")[0].trim()).ammoId() : "") : gun.ammoId();
+                String ammoId = ammoIdOf(gun);
                 var ve = new fi.alavesa.firearms.api.FirearmsVehicleHitEvent(shooter, hit.entity, gun.id(), ammoId, amount, hit.point.clone(), hit.dir == null ? new Vector(0, 0, 1) : hit.dir.clone(), ammoAp(gun), hit.penetrations);
                 plugin.getServer().getPluginManager().callEvent(ve);
                 if (ve.isCancelled()) return;
@@ -226,7 +240,7 @@ public final class Ballistics {
                 }
             } finally { applyingDamage = false; }
             // tell injury / stats plugins (players are hurt quietly: no EntityDamageEvent to listen to)
-            String ammo = gun.usesMag() ? (registry.mag(gun.magId()) != null ? registry.mag(gun.magId()).ammoId() : "") : gun.ammoId();
+            String ammo = ammoIdOf(gun);
             plugin.getServer().getPluginManager().callEvent(new fi.alavesa.firearms.api.FirearmsHitEvent(
                 fi.alavesa.firearms.api.FirearmsHitEvent.Kind.BULLET, shooter, target, gun.id(), ammo, zone, amount, hit.point.clone(), hit.penetrations));
             if (shooter != null && shooter.isOnline()) {
@@ -277,8 +291,7 @@ public final class Ballistics {
 
     /** The armour-penetration rating of the round this gun fires (mags.yml ammo `ap`, default 1). */
     double ammoAp(GunType gun) {
-        String ammoId = gun.usesMag() ? (registry.mag(gun.magId().split(",")[0].trim()) != null ? registry.mag(gun.magId().split(",")[0].trim()).ammoId() : "") : gun.ammoId();
-        AmmoType a = registry.ammo(ammoId);
+        AmmoType a = registry.ammo(ammoIdOf(gun));
         return a == null ? 1.0 : a.ap();
     }
 

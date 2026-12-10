@@ -21,6 +21,13 @@
 #  anim-names     per-gun animation name keywords, e.g.  anim-names: { reload: [rel, r], fire: [bang] }
 #  anim           per-gun clip settings:  anim: { max-frames: 30, reload: { frames: 12 }, fire: { frames: 4 } }
 #                 (frames default = one per server tick over the animation's length; unchanged frames are held, not written)
+#  allowed-slots  0.40: the attachment slots this gun takes - [BARREL, GRIP, SIGHT, STOCK, SIDE, AMMO_CONVERSION]. Without the key the
+#                 first five are on (AMMO_CONVERSION only when listed). Others are locked in /firearms attachments and refused by the backend.
+#                 blocked-slots: [...] switches single slots off instead.
+#  default-attachments  0.40: {barrel: <id>, sight: <id> ...} the stock parts (attachments.yml, default: true) a fresh gun comes with
+#  revert-to-default-on-remove  0.40: true (default) = taking an attachment off mounts the stock part of that slot again
+#  sound-radius   0.40: blocks the shot is heard at (default config sound.radius 19.2); sound_suppressed: firearms:<weapon>.fire_suppressed
+#                 = this gun's own suppressed report (used when a suppressor with sound-suffix _suppressed is mounted)
 #  hide-groups    .bbmodel groups left out of the pack, e.g. [mag_extended_1, mag_extended_2, stock_folded*, sight_folded]
 #                 (gun packs made for other systems carry every attachment variant at once; * matches any ending).
 #                 /firearms pack lists every group that holds cubes in pack-report.txt
@@ -103,6 +110,11 @@ guns:
     pitch: 1.8
     muzzle: "0.35,-0.22,0.7"
     equip-seconds: 0.6
+    # 0.40: a pistol has no foregrip and no shoulder stock; it takes a suppressor, a sight, a rail light and a caliber kit
+    allowed-slots: [BARREL, SIGHT, SIDE, AMMO_CONVERSION]
+    # default-attachments:            # stock parts as real attachments (attachments.yml default: true) - see docs/ATTACHMENTS_AND_MODELS_GUIDE.md
+    #   sight: default_pistol_sights
+    # revert-to-default-on-remove: true
   smg:
     name: "&fSMG"
     model: smg

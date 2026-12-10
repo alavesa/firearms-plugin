@@ -32,13 +32,26 @@ public final class WeaponBallisticsOriginSolver {
      *  locator_grip, locator_sight, locator_stock) and ATTACH, the snap point of an attachment's own .bbmodel. New values
      *  are appended: poses.bin stores the ordinal. */
     public enum Role {
-        BARREL, SHELL_EJECT, MOUNT_BARREL, MOUNT_GRIP, MOUNT_SIGHT, MOUNT_STOCK, ATTACH;
-        public boolean mount() { return this == MOUNT_BARREL || this == MOUNT_GRIP || this == MOUNT_SIGHT || this == MOUNT_STOCK; }
-        /** The attachment slot name of a mount role (barrel / grip / sight / stock), or null. */
-        public String slot() { return mount() ? name().substring(6).toLowerCase(java.util.Locale.ROOT) : null; }
+        BARREL, SHELL_EJECT, MOUNT_BARREL, MOUNT_GRIP, MOUNT_SIGHT, MOUNT_STOCK, ATTACH,
+        /** 0.40: locator_side (rail: flashlight / laser) and locator_magazine (the AMMO_CONVERSION kit's magazine / receiver). */
+        MOUNT_SIDE, MOUNT_MAGAZINE;
+        public boolean mount() { return this == MOUNT_BARREL || this == MOUNT_GRIP || this == MOUNT_SIGHT || this == MOUNT_STOCK || this == MOUNT_SIDE || this == MOUNT_MAGAZINE; }
+        /** The attachment slot name of a mount role (barrel / grip / sight / stock / side / ammo_conversion), or null. */
+        public String slot() {
+            if (!mount()) return null;
+            return this == MOUNT_MAGAZINE ? "ammo_conversion" : name().substring(6).toLowerCase(java.util.Locale.ROOT);
+        }
         public static Role mountOf(String slot) {
             if (slot == null) return null;
-            return switch (slot.toLowerCase(java.util.Locale.ROOT)) { case "barrel", "muzzle" -> MOUNT_BARREL; case "grip", "underbarrel" -> MOUNT_GRIP; case "sight", "optic", "scope" -> MOUNT_SIGHT; case "stock" -> MOUNT_STOCK; default -> null; };
+            return switch (slot.toLowerCase(java.util.Locale.ROOT)) {
+                case "barrel", "muzzle" -> MOUNT_BARREL;
+                case "grip", "underbarrel" -> MOUNT_GRIP;
+                case "sight", "optic", "scope" -> MOUNT_SIGHT;
+                case "stock" -> MOUNT_STOCK;
+                case "side", "rail", "laser", "flashlight" -> MOUNT_SIDE;
+                case "ammo_conversion", "ammo-conversion", "caliber", "magazine", "mag", "conversion" -> MOUNT_MAGAZINE;
+                default -> null;
+            };
         }
     }
 
@@ -68,6 +81,16 @@ public final class WeaponBallisticsOriginSolver {
         Location guarded = Ballistics.muzzleGuard(eye, point);
         boolean clipped = guarded.distanceSquared(point) > 1e-8;
         return new Origin(guarded, dir, live != null, clipped);
+    }
+
+    /** 0.40: the beam origin of a rail flashlight (the SIDE attachment's {@code beam_origin} locator through the live rig), or null. */
+    public Origin sideBeam(Player p) {
+        Location eye = p.getEyeLocation();
+        Vector fwd = eye.getDirection();
+        float[] live = plugin.rig() != null ? plugin.rig().locator(p, Role.MOUNT_SIDE) : null;
+        if (live == null) return null;
+        Location point = toWorld(eye, fwd, live[0], live[1], live[2], plugin.rig().cameraGlide(p));
+        return new Origin(Ballistics.muzzleGuard(eye, point), toWorldDirection(fwd, live[3], live[4], live[5]), true, false);
     }
 
     /** The ejection port: where the casing appears and the direction it is thrown (the locator's right-upward normal). */

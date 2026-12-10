@@ -47,7 +47,7 @@ final class BBModelLocatorAndVFXCompiler {
         @Override public String toString() { return name + (fromBone ? " (bone)" : "") + " " + java.util.Arrays.toString(position); }
     }
 
-    private static final Set<String> BARREL_NAMES = Set.of("barrel", "barrel_end", "barrel_point", "barrel_tip", "muzzle", "muzzle_point", "muzzle_pos", "muzzle_tip",
+    private static final Set<String> BARREL_NAMES = Set.of("beam_origin", "barrel", "barrel_end", "barrel_point", "barrel_tip", "muzzle", "muzzle_point", "muzzle_pos", "muzzle_tip",
         "muzzle_flash_point", "flash_point", "fire_point", "shoot", "shoot_pos", "shoot_point", "bullet_spawn", "bullet_point", "projectile", "projectile_spawn");
     private static final Set<String> EJECT_NAMES = Set.of("shell_eject", "shell_ejection", "shell_eject_pos", "shell_eject_point", "ejection_port", "ejection", "eject", "eject_point", "eject_pos",
         "casing_eject", "casing_point", "casing_pos", "shell", "shell_pos", "shell_point", "shells", "bullet_casing_pos", "bullet_casing_point", "brass_eject");
@@ -59,8 +59,8 @@ final class BBModelLocatorAndVFXCompiler {
     }
 
     private static final Set<String> ATTACH_NAMES = Set.of("attach", "attach_point", "attach_pos", "snap", "snap_point", "locator_attach", "mount", "mount_point", "mount_pos", "anchor", "pivot_attach");
-    private static final java.util.regex.Pattern MOUNT_A = java.util.regex.Pattern.compile("^(?:locator|mount|attach|rail|slot|socket)_(barrel|muzzle|grip|underbarrel|sight|optic|scope|stock)(?:_(?:mount|point|pos|locator))?$");
-    private static final java.util.regex.Pattern MOUNT_B = java.util.regex.Pattern.compile("^(barrel|muzzle|grip|underbarrel|sight|optic|scope|stock)_(?:mount|locator|attach|rail|slot|socket)(?:_(?:point|pos))?$");
+    private static final java.util.regex.Pattern MOUNT_A = java.util.regex.Pattern.compile("^(?:locator|mount|attach|rail|slot|socket)_(barrel|muzzle|grip|underbarrel|sight|optic|scope|stock|side|magazine|mag)(?:_(?:mount|point|pos|locator))?$");
+    private static final java.util.regex.Pattern MOUNT_B = java.util.regex.Pattern.compile("^(barrel|muzzle|grip|underbarrel|sight|optic|scope|stock|side|magazine|mag)_(?:mount|locator|attach|rail|slot|socket)(?:_(?:point|pos))?$");
 
     /** Which reference point a locator / empty bone of this name is, or null. 0.38: the attachment mounts of a weapon
      *  ({@code locator_barrel}, {@code mount_sight}, {@code grip_mount} ...) come before the plain barrel / port names, and

@@ -10,6 +10,7 @@ import org.bukkit.block.data.BlockData;
 import org.bukkit.block.data.Levelled;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.entity.Player;
+import org.bukkit.inventory.ItemStack;
 import org.bukkit.util.RayTraceResult;
 import org.bukkit.util.Vector;
 
@@ -53,18 +54,31 @@ public final class Flashlights {
 
     public boolean on(Player p) { St s = states.get(p.getUniqueId()); return s != null && s.on; }
 
-    private double cfg(GunType g, String key, double def) {
-        ConfigurationSection s = g == null ? null : g.light();
+    /** The light settings in force: a standalone flashlight's guns.yml light:, else a rail flashlight's attachments.yml light: (0.40). */
+    private static ConfigurationSection lightOf(GunType g, ItemStack held, Registry registry) {
+        if (g != null && g.isFlashlight()) return g.light();
+        AttachmentType a = registry.sideLight(held);
+        return a == null ? null : a.light();
+    }
+    private double cfg(ConfigurationSection s, String key, double def) {
         if (s != null && s.contains(key)) return s.getDouble(key);
         return plugin.getConfig().getDouble("flashlight." + key, def);
     }
-    private boolean cfgBool(GunType g, String key, boolean def) {
-        ConfigurationSection s = g == null ? null : g.light();
+    private boolean cfgBool(ConfigurationSection s, String key, boolean def) {
         if (s != null && s.contains(key)) return s.getBoolean(key);
         return plugin.getConfig().getBoolean("flashlight." + key, def);
     }
 
     /** Left-click: on / off (debounced - a held trigger is a stream of swings). */
+    /** 0.40: sneak + F (or /firearms light) with a gun that carries a rail flashlight in its SIDE slot. False when it has none. */
+    public boolean toggleSide(Player p) {
+        ItemStack held = p.getInventory().getItemInMainHand();
+        GunType g = registry.gunOf(held);
+        if (g == null || g.isFlashlight() || registry.sideLight(held) == null) return false;
+        toggle(p, g);
+        return true;
+    }
+
     void toggle(Player p, GunType g) {
         St st = states.computeIfAbsent(p.getUniqueId(), k -> new St());
         int now = plugin.getServer().getCurrentTick();
@@ -77,10 +91,11 @@ public final class Flashlights {
         St st = states.computeIfAbsent(p.getUniqueId(), k -> new St());
         if (st.on == on) return;
         st.on = on;
-        String snd = g != null && g.sound() != null && !g.sound().isEmpty() && !g.sound().startsWith("minecraft:") ? g.sound() : plugin.getConfig().getString("flashlight.sound", "minecraft:block.lever.click");
+        ConfigurationSection L = lightOf(g, p.getInventory().getItemInMainHand(), registry);
+        String snd = L != null && L.getString("sound", "").length() > 0 ? L.getString("sound") : g != null && g.isFlashlight() && g.sound() != null && !g.sound().isEmpty() && !g.sound().startsWith("minecraft:") ? g.sound() : plugin.getConfig().getString("flashlight.sound", "minecraft:block.lever.click");
         p.getWorld().playSound(p.getLocation(), snd, 0.6f, on ? 1.4f : 1.1f);
         if (plugin.rig() != null) plugin.rig().lamp(p, on);
-        boolean wantPost = on && cfgBool(g, "post-effect", true) && PostEffects.available();
+        boolean wantPost = on && cfgBool(L, "post-effect", true) && PostEffects.available();
         if (wantPost != st.post) { st.post = wantPost; PostEffects.set(p, FlashlightPostFx.ID, wantPost); }
         if (!on) { st.dir = null; clear(p, st); }
     }
@@ -89,47 +104,49 @@ public final class Flashlights {
     public void tick() {
         for (Player p : plugin.getServer().getOnlinePlayers()) {
             St st = states.get(p.getUniqueId());
-            GunType g = registry.gunOf(p.getInventory().getItemInMainHand());
-            boolean holds = g != null && g.isFlashlight() && p.getGameMode() != org.bukkit.GameMode.SPECTATOR;
+            ItemStack held = p.getInventory().getItemInMainHand();
+            GunType g = registry.gunOf(held);
+            boolean holds = g != null && (g.isFlashlight() || registry.sideLight(held) != null) && p.getGameMode() != org.bukkit.GameMode.SPECTATOR;   // 0.40: a gun with a rail flashlight counts
             if (!holds) { if (st != null && st.on) set(p, g, false); continue; }
             if (st == null || !st.on) continue;
-            beam(p, g, st);
+            beam(p, g, lightOf(g, held, registry), st);
         }
     }
 
-    private void beam(Player p, GunType g, St st) {
+    private void beam(Player p, GunType g, ConfigurationSection L, St st) {
         World w = p.getWorld();
         Location eye = p.getEyeLocation();
         Vector look = eye.getDirection();
-        double k = ComposableWeaponAnimator.smoothing(cfg(g, "smoothing-ticks", 3));
+        double k = ComposableWeaponAnimator.smoothing(cfg(L, "smoothing-ticks", 3));
         if (st.dir == null) st.dir = look.clone();
         else { st.dir.add(look.clone().subtract(st.dir).multiply(k)); if (st.dir.lengthSquared() < 1e-9) st.dir = look.clone(); else st.dir.normalize(); }
-        WeaponBallisticsOriginSolver.Origin o = plugin.origins() != null ? plugin.origins().barrel(p, g) : null;
+        boolean rail = !g.isFlashlight();   // 0.40: a rail light starts at the attachment's beam_origin locator, carried by the live rig
+        WeaponBallisticsOriginSolver.Origin o = plugin.origins() == null ? null : rail ? plugin.origins().sideBeam(p) : plugin.origins().barrel(p, g);
         Location from = o != null ? o.point() : eye.clone();
-        double range = Math.max(2, cfg(g, "range", 24));
-        int level = (int) Math.max(1, Math.min(15, Math.round(cfg(g, "level", 15))));
+        double range = Math.max(2, cfg(L, "range", 24));
+        int level = (int) Math.max(1, Math.min(15, Math.round(cfg(L, "level", 15))));
         RayTraceResult hit = w.rayTraceBlocks(from, st.dir, range, FluidCollisionMode.NEVER, true);
         double d = hit != null ? hit.getHitPosition().distance(from.toVector()) : range;
         Map<Location, Integer> want = new LinkedHashMap<>();
         // the spot: the air cell just before the struck face (or the end of the beam in the open)
         Location end = hit != null ? hit.getHitPosition().toLocation(w).subtract(st.dir.clone().multiply(0.3)) : from.clone().add(st.dir.clone().multiply(range - 0.5));
-        double falloff = 1 - Math.pow(Math.min(1, d / range), 2) * cfg(g, "falloff", 0.5);
+        double falloff = 1 - Math.pow(Math.min(1, d / range), 2) * cfg(L, "falloff", 0.5);
         int spot = (int) Math.max(1, Math.round(level * falloff));
         add(want, end.getBlock(), spot);
-        if (hit != null && hit.getHitBlockFace() != null && cfgBool(g, "spill", true)) {
+        if (hit != null && hit.getHitBlockFace() != null && cfgBool(L, "spill", true)) {
             // a cross of neighbours on the struck face: the beam's pool of light
             BlockFace f = hit.getHitBlockFace();
             Block centre = end.getBlock();
-            int sp = Math.max(1, spot - (int) Math.round(cfg(g, "spill-drop", 4)));
+            int sp = Math.max(1, spot - (int) Math.round(cfg(L, "spill-drop", 4)));
             for (BlockFace n : around(f)) add(want, centre.getRelative(n), sp);
         }
         // the air along the beam near the torch: lights the floor and walls the holder walks past
-        if (cfgBool(g, "trail", true)) {
+        if (cfgBool(L, "trail", true)) {
             double t1 = Math.min(2.5, d * 0.35), t2 = d * 0.6;
             if (d > 1.5) add(want, from.clone().add(st.dir.clone().multiply(t1)).getBlock(), Math.max(1, (int) Math.round(level * 0.6)));
             if (d > 6) add(want, from.clone().add(st.dir.clone().multiply(t2)).getBlock(), Math.max(1, (int) Math.round(level * 0.7 * falloff)));
         }
-        apply(p, st, want, cfg(g, "view-range", 48));
+        apply(p, st, want, cfg(L, "view-range", 48));
     }
 
     private static BlockFace[] around(BlockFace f) {

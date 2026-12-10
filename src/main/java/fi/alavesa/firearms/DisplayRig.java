@@ -72,6 +72,7 @@ final class DisplayRig {
         // whose last chunk section stopped ticking (a teleport, a respawn, a chunk the client dropped) is never moved
         // again and hangs in the air where the player was. The rig is therefore re-mounted and, when idle, re-spawned.
         int lastRemount = -1000, lastRespawn = -1000; boolean remountAsked, respawnAsked;
+        boolean flashHidden;                               // 0.40: a suppressor (flash: false) is mounted - the model's muzzle flash parts (3 / 4) stay hidden
         boolean lampOn;                                    // 0.38: flashlight on - the beam parts (variant 5) shown, the lens parts (6) full bright
         boolean loop;                                      // 0.38: the playing clip is a locomotion loop (walk / run / idle) the rig started itself
         NmsDisplay.Part overlay; String overlayModel; double[][] overlayLast;   // 0.38: the shield (Shields.overlay), one more part riding the spacer
@@ -216,6 +217,7 @@ final class DisplayRig {
     private void buildMounts(Player p, Active a, ItemStack held, float range) throws Exception {
         a.mounts.clear();
         a.mountStamp = registry.mountStamp(held);
+        a.flashHidden = !registry.loadout(held).flash();
         if (!plugin.getConfig().getBoolean("attachments.enabled", true)) return;
         for (var e : registry.mounted(held).entrySet()) {
             Loc at = a.poses.locator(e.getKey());
@@ -227,7 +229,7 @@ final class DisplayRig {
             double[][] S = snap == null ? translate(8, 8, 8) : new double[][]{{snap[3], snap[4], snap[5], snap[0]}, {snap[6], snap[7], snap[8], snap[1]}, {snap[9], snap[10], snap[11], snap[2]}, {0, 0, 0, 1}};
             m.snapInv = invertAffine(S);
             double[] tip = registry.attachBarrel(type.model());
-            if (tip != null && e.getKey() == WeaponBallisticsOriginSolver.Role.MOUNT_BARREL) {
+            if (tip != null && (e.getKey() == WeaponBallisticsOriginSolver.Role.MOUNT_BARREL || e.getKey() == WeaponBallisticsOriginSolver.Role.MOUNT_SIDE)) {   // 0.40: a rail light's beam_origin rides the same way
                 double[][] T = mul(frame(at), m.snapInv);
                 m.barrelQ = apply(T, tip);
                 m.barrelF = normalise(linear(T, new double[]{0, 0, -1}));
@@ -569,6 +571,7 @@ final class DisplayRig {
             if (part == null) continue;
             float[] m = a.current[i];
             if (a.poses.partVariant[i] == 5 && !a.lampOn) m = null;   // the flashlight's beam: only while it is on
+            if (a.flashHidden && (a.poses.partVariant[i] == 3 || a.poses.partVariant[i] == 4)) m = null;   // 0.40: a suppressed shot shows no flash
             double[][] tf;
             if (m == null) tf = hiddenTransform();
             else tf = transformFor(a.poses, i, m, hand, offC, rigScale(), (a.poses.partVariant[i] == 3 || a.poses.partVariant[i] == 4) ? a.flashRoll : 0);
@@ -748,7 +751,11 @@ final class DisplayRig {
         Active a = active.get(p.getUniqueId());
         if (a == null || a.poses == null) return null;
         Loc loc = a.poses.locator(role);
-        if (role == WeaponBallisticsOriginSolver.Role.BARREL) for (Mount mt : a.mounts) if (mt.barrelQ != null) loc = new Loc(mt.model + " tip", role, mt.at.part(), mt.barrelQ, mt.barrelF);   // 0.38: a suppressor's own muzzle
+        if (role == WeaponBallisticsOriginSolver.Role.BARREL) for (Mount mt : a.mounts) if (mt.barrelQ != null && mt.slot == WeaponBallisticsOriginSolver.Role.MOUNT_BARREL) loc = new Loc(mt.model + " tip", role, mt.at.part(), mt.barrelQ, mt.barrelF);   // 0.38: a suppressor's own muzzle
+        if (role == WeaponBallisticsOriginSolver.Role.MOUNT_SIDE) {   // 0.40: the rail attachment's own tip (a flashlight's beam_origin), not the rail itself
+            loc = null;
+            for (Mount mt : a.mounts) if (mt.barrelQ != null && mt.slot == WeaponBallisticsOriginSolver.Role.MOUNT_SIDE) loc = new Loc(mt.model + " beam", role, mt.at.part(), mt.barrelQ, mt.barrelF);
+        }
         if (loc == null) return null;
         float[] m = null;
         if (loc.part() >= 0) {

@@ -36,6 +36,8 @@ public final class Registry {
     private final Map<String, GrenadeType> grenades = new LinkedHashMap<>();
     private final Map<String, ShieldType> shields = new LinkedHashMap<>();   // 0.38 (shields.yml)
     private final Map<String, HelmetType> helmets = new LinkedHashMap<>();   // 0.38 (config.yml helmets:)
+    /** 0.40: the raw guns.yml section of every gun (allowed-slots, default-attachments, sound-radius ...). */
+    private final Map<String, ConfigurationSection> gunCfg = new HashMap<>();
     private final Map<String, AttachmentType> attachments = new LinkedHashMap<>();   // 0.38 (attachments.yml)
     /** attachment model -> its snap frame {x, y, z (px), rx, ry, rz (deg)} and barrel tip {x, y, z} from anim-index.yml (0.38). */
     private final Map<String, double[]> attachSnap = new HashMap<>(), attachBarrel = new HashMap<>();
@@ -80,22 +82,24 @@ public final class Registry {
     // ------------------------------------------------------------------ loading
 
     public void load() {
-        guns.clear(); mags.clear(); ammo.clear(); anims.clear(); frameStarts.clear(); clipLengths.clear(); displayModels.clear(); vests.clear(); animSounds.clear(); grenades.clear(); clipNames.clear(); skinClassic.clear(); skinSlim.clear(); shields.clear();
+        guns.clear(); gunCfg.clear(); mags.clear(); ammo.clear(); anims.clear(); frameStarts.clear(); clipLengths.clear(); displayModels.clear(); vests.clear(); animSounds.clear(); grenades.clear(); clipNames.clear(); skinClassic.clear(); skinSlim.clear(); shields.clear();
         // 0.38: attachments.yml
         attachments.clear(); attachSnap.clear(); attachBarrel.clear();
         File atf = new File(plugin.getDataFolder(), "attachments.yml");
         if (!atf.exists()) plugin.saveResource("attachments.yml", false);
+        if (!plugin.getConfig().getBoolean("merged-040", false)) mergeDefaults(atf, "attachments.yml", "attachments", List.of("rail_flashlight", "conv_45acp", "conv_57x28"));   // 0.40 (flag set below)
         ConfigurationSection ats = YamlConfiguration.loadConfiguration(atf).getConfigurationSection("attachments");
         if (ats != null) for (String id : ats.getKeys(false)) {
             ConfigurationSection s = ats.getConfigurationSection(id);
             if (s == null) continue;
             String key = id.toLowerCase();
             WeaponBallisticsOriginSolver.Role slot = WeaponBallisticsOriginSolver.Role.mountOf(s.getString("slot", "sight"));
-            if (slot == null) { plugin.getLogger().warning("attachments.yml: " + id + " has an unknown slot '" + s.getString("slot") + "' (barrel / grip / sight / stock) - skipped"); continue; }
+            if (slot == null) { plugin.getLogger().warning("attachments.yml: " + id + " has an unknown slot '" + s.getString("slot") + "' (barrel / grip / sight / stock / side / ammo_conversion) - skipped"); continue; }
             java.util.Set<String> fits = new java.util.HashSet<>();
             for (String f : s.getStringList("fits")) fits.add(f.trim().toLowerCase());
             if (fits.isEmpty()) fits.add("*");
-            attachments.put(key, new AttachmentType(key, s.getString("name", id), s.getString("model", "attachments/" + key).toLowerCase(), slot, fits, s.getConfigurationSection("stats")));
+            attachments.put(key, new AttachmentType(key, s.getString("name", id), s.getString("model", "attachments/" + key).toLowerCase(), slot, fits,
+                s.getConfigurationSection("stats"), s.getConfigurationSection("light"), s.getConfigurationSection("caliber"), s.getBoolean("default", false)));
         }
         // 0.38: shields.yml
         File shf = new File(plugin.getDataFolder(), "shields.yml");
@@ -166,6 +170,12 @@ public final class Registry {
             plugin.getConfig().set("merged-038", true);
             plugin.saveConfig();
         }
+        if (!plugin.getConfig().getBoolean("merged-040", false)) {   // 0.40: the new calibers (attachments were merged above)
+            mergeDefaults(mf, "mags.yml", "ammo", List.of("round_45acp", "round_57x28"));
+            mergeDefaults(mf, "mags.yml", "mags", List.of("mag_45acp", "mag_57x28"));
+            plugin.getConfig().set("merged-040", true);
+            plugin.saveConfig();
+        }
         YamlConfiguration g = YamlConfiguration.loadConfiguration(gf);
         YamlConfiguration m = YamlConfiguration.loadConfiguration(mf);
 
@@ -190,6 +200,7 @@ public final class Registry {
             if (s == null) continue;
             String key = id.toLowerCase();
             String mag = s.getString("mag", "none");
+            gunCfg.put(key, s);
             guns.put(key, new GunType(key,
                 s.getString("name", id),
                 s.getString("model", key),
@@ -430,25 +441,128 @@ public final class Registry {
         return out;
     }
 
+    // ---- 0.40: per-weapon slot policy, default (stock) attachments, calibers
+
+    /** The slots shown in the menu, in order. */
+    public static final List<WeaponBallisticsOriginSolver.Role> SLOT_ORDER = List.of(
+        WeaponBallisticsOriginSolver.Role.MOUNT_BARREL, WeaponBallisticsOriginSolver.Role.MOUNT_GRIP, WeaponBallisticsOriginSolver.Role.MOUNT_SIGHT,
+        WeaponBallisticsOriginSolver.Role.MOUNT_STOCK, WeaponBallisticsOriginSolver.Role.MOUNT_SIDE, WeaponBallisticsOriginSolver.Role.MOUNT_MAGAZINE);
+
+    public ConfigurationSection gunSection(GunType gun) { return gun == null ? null : gunCfg.get(gun.id()); }
+
+    /** Is this slot enabled on this gun? guns.yml {@code allowed-slots:} (a whitelist; names as in attachments.yml) and
+     *  {@code blocked-slots:} (a blacklist). Without a whitelist the five rail slots barrel, grip, sight, stock and side are on and
+     *  AMMO_CONVERSION is off - a gun takes a caliber kit only when it lists it. */
+    public boolean slotAllowed(GunType gun, WeaponBallisticsOriginSolver.Role slot) {
+        if (gun == null || slot == null || !slot.mount() || gun.isFlashlight()) return false;
+        return allowedBy(gunCfg.get(gun.id()), slot);
+    }
+    /** The slot policy of one guns.yml section (null = no keys): blocked-slots first, then the allowed-slots whitelist, else the five rail slots. */
+    static boolean allowedBy(ConfigurationSection c, WeaponBallisticsOriginSolver.Role slot) {
+        if (slot == null || !slot.mount()) return false;
+        if (c != null) {
+            for (String b : c.getStringList("blocked-slots")) if (WeaponBallisticsOriginSolver.Role.mountOf(b) == slot) return false;
+            List<String> allow = c.getStringList("allowed-slots");
+            if (!allow.isEmpty()) { for (String a : allow) if (WeaponBallisticsOriginSolver.Role.mountOf(a) == slot) return true; return false; }
+        }
+        return slot != WeaponBallisticsOriginSolver.Role.MOUNT_MAGAZINE;
+    }
+
+    /** May this attachment sit on this gun: its slot is enabled, the gun is in its fits list. */
+    public boolean canMount(GunType gun, AttachmentType a) { return a != null && gun != null && a.fits(gun) && slotAllowed(gun, a.slot()); }
+
+    /** The gun's stock part for a slot (guns.yml {@code default-attachments: {sight: default_ar_iron_sights}}), or null. */
+    public AttachmentType defaultAttachment(GunType gun, WeaponBallisticsOriginSolver.Role slot) {
+        ConfigurationSection c = gun == null ? null : gunCfg.get(gun.id());
+        ConfigurationSection d = c == null ? null : c.getConfigurationSection("default-attachments");
+        if (d == null || slot == null) return null;
+        for (String k : d.getKeys(false)) {
+            if (WeaponBallisticsOriginSolver.Role.mountOf(k) != slot) continue;
+            AttachmentType a = attachment(d.getString(k));
+            return a != null && a.slot() == slot && slotAllowed(gun, slot) ? a : null;
+        }
+        return null;
+    }
+    /** Does removing an attachment fall back to the gun's default part (guns.yml {@code revert-to-default-on-remove}, default true)? */
+    public boolean revertsToDefault(GunType gun) { ConfigurationSection c = gun == null ? null : gunCfg.get(gun.id()); return c == null || c.getBoolean("revert-to-default-on-remove", true); }
+
+    /** Fill every empty enabled slot that has a default part, once per item (PDC att_init). True when the item changed. */
+    public boolean ensureDefaults(ItemStack gun, GunType type) {
+        if (gun == null || type == null || type.isFlashlight() || !gun.hasItemMeta()) return false;
+        NamespacedKey init = new NamespacedKey(plugin, "att_init");
+        ItemMeta meta = gun.getItemMeta();
+        var pdc = meta.getPersistentDataContainer();
+        if (pdc.has(init, PersistentDataType.BYTE)) return false;
+        for (WeaponBallisticsOriginSolver.Role r : SLOT_ORDER) {
+            NamespacedKey k = new NamespacedKey(plugin, "att_" + r.slot());
+            if (pdc.has(k, PersistentDataType.STRING)) continue;
+            AttachmentType d = defaultAttachment(type, r);
+            if (d != null) pdc.set(k, PersistentDataType.STRING, d.id());
+        }
+        pdc.set(init, PersistentDataType.BYTE, (byte) 1);
+        gun.setItemMeta(meta);
+        return true;
+    }
+
+    /** The rail flashlight mounted in this gun's SIDE slot, or null. */
+    public AttachmentType sideLight(ItemStack gun) {
+        AttachmentType a = gun == null ? null : mounted(gun).get(WeaponBallisticsOriginSolver.Role.MOUNT_SIDE);
+        return a != null && a.isLight() ? a : null;
+    }
+    /** The caliber kit on this gun, or null (then the gun's own mag: / ammo: apply). */
+    public AttachmentType caliberKit(ItemStack gun) {
+        AttachmentType a = mounted(gun).get(WeaponBallisticsOriginSolver.Role.MOUNT_MAGAZINE);
+        return a != null && a.isCaliber() ? a : null;
+    }
+    /** Magazine ids this gun accepts right now: the caliber kit's, else guns.yml mag:. */
+    public List<String> acceptedMags(GunType gun, ItemStack item) {
+        AttachmentType k = caliberKit(item);
+        List<String> out = new ArrayList<>();
+        if (k != null && !k.caliberMags().isEmpty()) return k.caliberMags();
+        for (String s : gun.magId().split(",")) if (!s.isBlank()) out.add(s.trim().toLowerCase());
+        return out;
+    }
+    /** The loose round type a pump / tube gun loads right now. */
+    public String acceptedAmmo(GunType gun, ItemStack item) {
+        AttachmentType k = caliberKit(item);
+        return k != null && !k.caliberAmmo().isEmpty() ? k.caliberAmmo() : gun.ammoId();
+    }
+    /** The round the next shot is: the loaded magazine type's ammo (a caliber kit's mag or the gun's), or the pump ammo. */
+    public String shotAmmo(GunType gun, ItemStack item) {
+        if (!gun.usesMag() && caliberKit(item) == null) return gun.ammoId();
+        if (!gun.usesMag() || gun.pumpAction()) return acceptedAmmo(gun, item);
+        String mt = item != null && item.hasItemMeta() ? item.getItemMeta().getPersistentDataContainer().get(new NamespacedKey(plugin, "magtype"), PersistentDataType.STRING) : null;
+        MagType m = mt == null ? null : mag(mt);
+        if (m == null) { List<String> acc = acceptedMags(gun, item); m = acc.isEmpty() ? null : mag(acc.get(0)); }
+        return m == null ? "" : m.ammoId();
+    }
+
     /** The attachments mounted on this gun item, by slot (PDC att_<slot> = attachment id). */
     public Map<WeaponBallisticsOriginSolver.Role, AttachmentType> mounted(ItemStack gun) {
         Map<WeaponBallisticsOriginSolver.Role, AttachmentType> out = new LinkedHashMap<>();
         if (gun == null || !gun.hasItemMeta()) return out;
         var pdc = gun.getItemMeta().getPersistentDataContainer();
+        GunType type = gunOf(gun);
         for (WeaponBallisticsOriginSolver.Role r : WeaponBallisticsOriginSolver.Role.values()) {
             if (!r.mount()) continue;
+            if (type != null && !slotAllowed(type, r)) continue;   // 0.40: a part left in a slot the weapon no longer supports does nothing
             AttachmentType a = attachment(pdc.get(new NamespacedKey(plugin, "att_" + r.slot()), PersistentDataType.STRING));
             if (a != null) out.put(r, a);
         }
         return out;
     }
-    /** Mount (or with null: clear) a slot on this gun item. */
-    public void setMounted(ItemStack gun, WeaponBallisticsOriginSolver.Role slot, AttachmentType a) {
+    /** Mount (or with null: clear) a slot on this gun item. Backend rule (0.40): an attachment goes on only when its slot is
+     *  enabled for the gun ({@code allowed-slots}) and the gun is in its {@code fits} list; false = refused, nothing changed. */
+    public boolean setMounted(ItemStack gun, WeaponBallisticsOriginSolver.Role slot, AttachmentType a) {
         ItemMeta meta = gun.getItemMeta();
-        if (meta == null || slot == null || !slot.mount()) return;
+        if (meta == null || slot == null || !slot.mount()) return false;
+        GunType type = gunOf(gun);
+        if (a != null && (a.slot() != slot || !canMount(type, a))) return false;
+        if (a == null && !slotAllowed(type, slot)) return false;
         NamespacedKey k = new NamespacedKey(plugin, "att_" + slot.slot());
         if (a == null) meta.getPersistentDataContainer().remove(k); else meta.getPersistentDataContainer().set(k, PersistentDataType.STRING, a.id());
         gun.setItemMeta(meta);
+        return true;
     }
     /** A short stamp of what is mounted (the rig re-attaches when it changes). */
     public String mountStamp(ItemStack gun) {
@@ -768,8 +882,21 @@ public final class Registry {
         pdc.set(new NamespacedKey(plugin, "cap"), PersistentDataType.INTEGER, cap);
         pdc.set(uidKey, PersistentDataType.STRING, UUID.randomUUID().toString());   // guns never stack
         item.setItemMeta(meta);
+        ensureDefaults(item, gun);   // 0.40: the stock parts (guns.yml default-attachments) sit on a fresh gun
         setRounds(item, cap, cap);
         return components(item);
+    }
+
+    /** 0.40: a gun is a CHARGED crossbow for its third-person pose (both arms raised). Anything that discharges it - a cancelled
+     *  vanilla shot, an item rebuild, a plugin that copied the stack without its charge - leaves arms hanging and the item
+     *  dangling, so every path that can lose the charge re-asserts it here. True when the stack was repaired. */
+    public boolean ensureCharged(ItemStack item) {
+        if (item == null || item.getType() != Material.CROSSBOW || !item.hasItemMeta()) return false;
+        if (!(item.getItemMeta() instanceof org.bukkit.inventory.meta.CrossbowMeta cb) || cb.hasChargedProjectiles()) return false;
+        if (gunOf(item) == null) return false;
+        cb.addChargedProjectile(new ItemStack(Material.ARROW));
+        item.setItemMeta(cb);
+        return true;
     }
 
     public ItemStack buildMag(MagType mag, int rounds) {
