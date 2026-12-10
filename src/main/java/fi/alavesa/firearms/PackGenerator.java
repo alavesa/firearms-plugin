@@ -222,7 +222,7 @@ public final class PackGenerator {
         if (reusedWrappersTotal > 0 || heldFrames > 0) report.add("frames: " + reusedWrappersTotal + " part pose(s) shared between frames (one file per distinct pose), " + heldFrames + " sampled frame(s) identical to the previous one held instead of written");
         for (var fx : FlashPostFx.files().entrySet()) putBytes(fx.getKey(), fx.getValue());   // the flashbang's post effects
         for (var fx : FlashlightPostFx.files(plugin.getConfig().getDouble("flashlight.post.dark", 0.35), plugin.getConfig().getDouble("flashlight.post.warm", 1.0),
-            plugin.getConfig().getDouble("flashlight.post.radius", 0.45), plugin.getConfig().getDouble("flashlight.post.soft", 0.55)).entrySet()) putBytes(fx.getKey(), fx.getValue());   // 0.38: the flashlight's
+            plugin.getConfig().getDouble("flashlight.post.radius", 0.45), plugin.getConfig().getDouble("flashlight.post.soft", 0.55), plugin.getConfig().getDouble("flashlight.post.cone", 0.6)).entrySet()) putBytes(fx.getKey(), fx.getValue());   // 0.38: the flashlight's
         report.add("flashbang: post effects " + NS + ":flash_1.." + FlashPostFx.LEVELS + " (post shader, no core shader)");
         // 0.36: the viewmodel core shader (depth partition + view-bob removal for the rig) and, for hold.mode: shell, the
         // lines shader that hides the envelope's outline. Both glslang-validated for every define set the client uses.

@@ -9,8 +9,10 @@ import java.util.Map;
 
 /**
  * The flashlight's screen look (0.38): one 26.3 POST effect, {@code firearms:flashlight}, on while the light is on. It
- * darkens the edges of the view a little (the eye adapted to the beam sees less around it) and warms the centre faintly;
- * the beam itself and the lit world are real light (LIGHT blocks and the model's beam cone), this is only the eye's part.
+ * darkens the edges of the view a little (the eye adapted to the beam sees less around it), warms the centre faintly and
+ * (0.39.1) lays a soft cone of glare over the middle of the view - the beam's own glow where it points, brightest at the
+ * crosshair and gone at the cone's edge; the beam itself and the lit world are real light (LIGHT blocks and the model's
+ * beam cone), this is only the eye's part.
  * A post shader, never a core shader: a mistake in it cannot make the client drop the pack. Strength from config.
  */
 final class FlashlightPostFx {
@@ -36,6 +38,7 @@ final class FlashlightPostFx {
             float Warm;
             float Radius;
             float Soft;
+            float Cone;
         };
 
         layout(location = 0) out vec4 fragColor;
@@ -48,18 +51,24 @@ final class FlashlightPostFx {
             c *= 1.0 - Dark * edge;
             float core = 1.0 - smoothstep(0.0, Radius, r);
             c += vec3(0.08, 0.06, 0.02) * Warm * core;
+            // the cone: a soft, slightly squashed disc of glare about the crosshair, strongest in the middle, multiplying
+            // what is there (a lit wall glares, a dark corner stays dark) with a little warm light added on top
+            float cone = 1.0 - smoothstep(0.0, Radius * 0.85, length(d * vec2(1.0, 1.15)));
+            cone *= cone;
+            c += c * Cone * 0.45 * cone + vec3(0.07, 0.06, 0.035) * Cone * cone;
             fragColor = vec4(c, 1.0);
         }
         """;
 
-    static Map<String, byte[]> files(double dark, double warm, double radius, double soft) {
+    static Map<String, byte[]> files(double dark, double warm, double radius, double soft) { return files(dark, warm, radius, soft, 0.6); }
+    static Map<String, byte[]> files(double dark, double warm, double radius, double soft, double cone) {
         Map<String, byte[]> out = new LinkedHashMap<>();
         out.put("assets/firearms/shaders/post/flashlight.fsh", SHADER.getBytes(StandardCharsets.UTF_8));
-        out.put("assets/firearms/post_effect/flashlight.json", effect(dark, warm, radius, soft).getBytes(StandardCharsets.UTF_8));
+        out.put("assets/firearms/post_effect/flashlight.json", effect(dark, warm, radius, soft, cone).getBytes(StandardCharsets.UTF_8));
         return out;
     }
 
-    static String effect(double dark, double warm, double radius, double soft) {
+    static String effect(double dark, double warm, double radius, double soft, double cone) {
         JsonObject root = new JsonObject();
         JsonObject targets = new JsonObject();
         targets.add("swap", new JsonObject());
@@ -72,7 +81,7 @@ final class FlashlightPostFx {
         pass.addProperty("output", "swap");
         JsonObject uniforms = new JsonObject();
         JsonArray cfg = new JsonArray();
-        cfg.add(uniform("Dark", dark)); cfg.add(uniform("Warm", warm)); cfg.add(uniform("Radius", radius)); cfg.add(uniform("Soft", soft));
+        cfg.add(uniform("Dark", dark)); cfg.add(uniform("Warm", warm)); cfg.add(uniform("Radius", radius)); cfg.add(uniform("Soft", soft)); cfg.add(uniform("Cone", cone));
         uniforms.add("TorchConfig", cfg);
         pass.add("uniforms", uniforms);
         passes.add(pass);

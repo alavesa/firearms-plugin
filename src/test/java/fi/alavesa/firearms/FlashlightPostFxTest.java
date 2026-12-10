@@ -10,14 +10,15 @@ import static org.junit.jupiter.api.Assertions.*;
 class FlashlightPostFxTest {
     @Test
     void theEffectIsValidAndCarriesTheConfiguredValues() {
-        var files = FlashlightPostFx.files(0.35, 1.0, 0.45, 0.55);
+        var files = FlashlightPostFx.files(0.35, 1.0, 0.45, 0.55, 0.6);
         assertEquals(2, files.size());
         JsonObject root = JsonParser.parseString(new String(files.get("assets/firearms/post_effect/flashlight.json"))).getAsJsonObject();
         assertEquals(2, root.getAsJsonArray("passes").size());
         JsonObject first = root.getAsJsonArray("passes").get(0).getAsJsonObject();
         assertEquals("firearms:post/flashlight", first.get("fragment_shader").getAsString());
         var cfg = first.getAsJsonObject("uniforms").getAsJsonArray("TorchConfig");
-        assertEquals(4, cfg.size());
+        assertEquals(5, cfg.size());
+        assertEquals("Cone", cfg.get(4).getAsJsonObject().get("name").getAsString());
         assertEquals("Dark", cfg.get(0).getAsJsonObject().get("name").getAsString());
         assertEquals(0.35, cfg.get(0).getAsJsonObject().get("value").getAsDouble(), 1e-9);
         assertEquals("minecraft:main", root.getAsJsonArray("passes").get(1).getAsJsonObject().get("output").getAsString());

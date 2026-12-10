@@ -379,6 +379,7 @@ flashlight:
     warm: 1.0              # the warm centre tint (0 = none)
     radius: 0.45           # where the darkening starts (0 = centre, 0.7 = corners)
     soft: 0.55
+    cone: 0.6              # 0.39.1: the beam's glare over the middle of the view (0 = none, 1 = strong), brightest at the crosshair
   sound: minecraft:block.lever.click
 
 # ---- Attachments (0.38, attachments.yml) ----

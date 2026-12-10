@@ -122,8 +122,9 @@ client-side LIGHT blocks: the beam leaves the model's `barrel` locator along a *
 turn by `smoothing-ticks` and settles, like a torch in a hand), the air cell before what it hits gets light `level` (less
 with distance), a cross of cells spills on the struck face, one or two cells along the beam light the near ground; only
 air cells, undone when the beam moves on or the light goes off. The model's `beam` parts (a translucent cone) show full
-bright while on, its `lens` parts light up, and a post effect darkens the edge of the holder's view a little and warms
-the centre (`flashlight.post-effect`).
+bright while on, its `lens` parts light up, and a post effect darkens the edge of the holder's view a little, warms
+the centre and (0.39.1) lays a soft cone of glare over the middle of the view where the beam points (`flashlight.post-effect`,
+`flashlight.post.cone`). A core shader cannot do the cone: nothing in a core shader knows whether a flashlight is on.
 
 **Locomotion loops** (`anim.loops`). Clips named `walk`, `run`, `idle` in any .bbmodel loop on their own: run while
 sprinting, walk while moving, idle while standing; any other clip interrupts them; not on the sights.
