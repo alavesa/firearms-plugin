@@ -73,6 +73,25 @@ public final class FirearmsCommand implements CommandExecutor, TabCompleter {
                 buildPack(sender, args[0].equalsIgnoreCase("check"));
                 return true;
             }
+            case "guncheck" -> {   // 0.43: does every gun build as a charged crossbow (the third-person pose)?
+                if (!sender.hasPermission("firearms.admin")) return deny(sender);
+                for (GunType g : plugin.registry.guns()) {
+                    ItemStack it = plugin.registry.buildGun(g);
+                    boolean charged = it.getItemMeta() instanceof org.bukkit.inventory.meta.CrossbowMeta cb && cb.hasChargedProjectiles();
+                    boolean ok = it.getType() == org.bukkit.Material.CROSSBOW && charged;
+                    sender.sendMessage(Component.text(g.id() + ": " + it.getType() + ", charged=" + charged + ", components=" + it.getDataTypes().stream().map(t -> t.key().asString()).sorted().toList(), ok ? NamedTextColor.GREEN : NamedTextColor.RED));
+                }
+                return true;
+            }
+            case "down", "revive" -> {   // 0.43: /fa down [player] | /fa revive [player]
+                if (!sender.hasPermission("firearms.admin")) return deny(sender);
+                Player t = args.length > 1 ? Bukkit.getPlayer(args[1]) : sender instanceof Player sp ? sp : null;
+                if (t == null) { sender.sendMessage(Component.text("/fa " + args[0] + " <player>", NamedTextColor.YELLOW)); return true; }
+                var um = plugin.unconscious();
+                boolean ok = args[0].equalsIgnoreCase("down") ? um.collapse(t, null, null, "command", false) : um.wake(t, true);
+                sender.sendMessage(Component.text(ok ? t.getName() + (args[0].equalsIgnoreCase("down") ? " is unconscious (" + um.bridgeInfo() + ")" : " is back on their feet") : t.getName() + (args[0].equalsIgnoreCase("down") ? " cannot be downed (already down, dead, creative / spectator, or unconscious.enabled is false)" : " is not unconscious"), ok ? NamedTextColor.GREEN : NamedTextColor.YELLOW));
+                return true;
+            }
             case "blood" -> {   // 0.42: /firearms blood splash [x y z dx dy dz [volume]] | info | clear
                 if (!sender.hasPermission("firearms.admin")) return deny(sender);
                 return blood(sender, args);
@@ -427,7 +446,8 @@ if (plugin.rig().showing(pl)) sender.sendMessage(Component.text("   locators (0.
 
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
-        if (args.length == 1) return filter(Stream.of("list", "give", "attachments", "light", "pose", "shieldpose", "models", "pack", "check", "host", "clips", "reload", "version", "bobbing", "hold", "rig", "mode", "anim", "blood"), args[0]);
+        if (args.length == 1) return filter(Stream.of("list", "give", "attachments", "light", "pose", "shieldpose", "models", "pack", "check", "host", "clips", "reload", "version", "bobbing", "hold", "rig", "mode", "anim", "blood", "down", "revive"), args[0]);
+        if (args.length == 2 && (args[0].equalsIgnoreCase("down") || args[0].equalsIgnoreCase("revive"))) return filter(Bukkit.getOnlinePlayers().stream().map(Player::getName), args[1]);
         if (args[0].equalsIgnoreCase("anim") || args[0].equalsIgnoreCase("animation")) return new WeaponAnimCommand(plugin).tab(sender, args);
         if (args[0].equalsIgnoreCase("shieldpose") || args[0].equalsIgnoreCase("shield")) {
             if (args.length == 2) return filter(plugin.registry.shieldIds().stream(), args[1]);

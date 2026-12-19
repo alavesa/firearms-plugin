@@ -712,31 +712,31 @@ public final class PackGenerator {
         return out.toByteArray();
     }
 
-    /** The stage models of {@link LightweightBloodDecalManager} (0.42): per texture set (blood.styles, plus "dried" which a
+    /** The stage models of {@link SingleEntityBloodPuddleManager} (0.42): per texture set (blood.styles, plus "dried" which a
      *  decal turns into as it ages) 4 floor puddle stages blood/[style/]floor_1..4 (16k x 16k px squares, 64 px per block) and
      *  7 wall streak stages blood/[style/]wall_1..7 (16 px wide, 16..96 px tall) - each a flat two-sided quad with a generated
      *  texture, or the artist's own models/blood/&lt;style&gt;/&lt;floor|wall&gt;_&lt;stage&gt;.png. With blood.export-templates
      *  every generated texture that has no file yet is written there once, to be edited in place. */
     private void bloodModels(File dir, Set<String> done) throws IOException {
         int own = 0, exported = 0;
-        List<LightweightBloodDecalManager.Style> styles = new ArrayList<>(LightweightBloodDecalManager.styles(plugin.getConfig()));
-        if (styles.stream().noneMatch(st -> st.name().equals("dried"))) styles.add(LightweightBloodDecalManager.BUILTIN.get("dried"));
+        List<SingleEntityBloodPuddleManager.Style> styles = new ArrayList<>(SingleEntityBloodPuddleManager.styles(plugin.getConfig()));
+        if (styles.stream().noneMatch(st -> st.name().equals("dried"))) styles.add(SingleEntityBloodPuddleManager.BUILTIN.get("dried"));
         boolean export = plugin.getConfig().getBoolean("blood.export-templates", true) && !dryRun;
         List<String> names = new ArrayList<>();
         int models = 0;
-        for (LightweightBloodDecalManager.Style style : styles) {
+        for (SingleEntityBloodPuddleManager.Style style : styles) {
             names.add(style.name());
-            for (boolean wall : new boolean[]{false, true}) {
-                int count = wall ? LightweightBloodDecalManager.WALL_STAGES : LightweightBloodDecalManager.FLOOR_STAGES;
+            for (boolean wall : new boolean[]{true}) {   // 0.43: floor puddles are procedural (ProceduralBloodPackBuilder)
+                int count = SingleEntityBloodPuddleManager.WALL_STAGES;
                 for (int stage = 1; stage <= count; stage++) {
-                    String name = LightweightBloodDecalManager.modelName(style.name(), wall, stage);
+                    String name = SingleEntityBloodPuddleManager.modelName(style.name(), wall, stage);
                     if (!done.add(name)) continue;
-                    File png = LightweightBloodDecalManager.textureFile(dir, style.name(), wall, stage);
+                    File png = SingleEntityBloodPuddleManager.textureFile(dir, style.name(), wall, stage);
                     byte[] data;
                     if (png.isFile()) { data = Files.readAllBytes(png.toPath()); own++; }
                     else {
                         long seed = 11 + stage * 7L + (wall ? 1000 : 0) + 97L * names.size();
-                        data = wall ? LightweightBloodDecalManager.wallPng(stage, seed, style) : LightweightBloodDecalManager.floorPng(stage, seed, style);
+                        data = SingleEntityBloodPuddleManager.wallPng(stage, seed, style);
                         if (export) {
                             try { png.getParentFile().mkdirs(); Files.write(png.toPath(), data); exported++; }
                             catch (IOException e) { warnings.add("blood: could not write the template " + png.getPath() + ": " + e.getMessage()); }
@@ -777,7 +777,7 @@ public final class PackGenerator {
                 try {
                     readme.getParentFile().mkdirs();
                     Files.writeString(readme.toPath(), String.join("\n",
-                        "Blood decals (LightweightBloodDecalManager, 0.42): ONE display entity per puddle / wall streak.",
+                        "Blood decals (SingleEntityBloodPuddleManager, 0.42): ONE display entity per puddle / wall streak.",
                         "",
                         "One folder per texture set (\"style\", config.yml blood.styles): default/, fresh/, dried/ (dried is also what every",
                         "decal turns into as it ages). Each set has floor_1..4.png and wall_1..7.png.",
@@ -795,7 +795,16 @@ public final class PackGenerator {
                 } catch (IOException ignored) { }
             }
         }
-        report.add("blood: " + models + " decal stage models (4 floor + 7 wall stages) in " + names.size() + " texture set(s) " + names + (own > 0 ? ", " + own + " of them your own models/blood/**.png" : "")
+        try {
+            var cfg = plugin.getConfig();
+            File baseDir = new File(plugin.getDataFolder(), "textures/blood_base");
+            var base = ProceduralBloodPackBuilder.loadBase(baseDir, !dryRun);
+            int fam = cfg.getInt("blood.procedural.families", 16), canvas = cfg.getInt("blood.procedural.canvas-size", 64);
+            var pf = ProceduralBloodPackBuilder.files(fam, canvas, base);
+            for (var e : pf.entrySet()) files.put(e.getKey(), e.getValue());
+            report.add("blood: " + pf.size() / 3 + " procedural puddle textures (" + Math.max(1, Math.min(64, fam)) + " families x " + ProceduralBloodPackBuilder.STAGES + " stages, " + canvas + " px) from " + baseDir.getPath() + " - blood_core / blood_mid / blood_edge .png are the colours; no viewmodel-shader marker");
+        } catch (IOException e) { warnings.add("blood: procedural puddles could not be built: " + e.getMessage()); }
+        report.add("blood: " + models + " wall streak stage models (7 stages) in " + names.size() + " texture set(s) " + names + (own > 0 ? ", " + own + " of them your own models/blood/**.png" : "")
             + (exported > 0 ? ", " + exported + " generated texture(s) written to models/blood/<style>/ to edit" : ""));
     }
     private static String readText(File f) { try { return Files.readString(f.toPath(), StandardCharsets.UTF_8); } catch (IOException e) { return ""; } }

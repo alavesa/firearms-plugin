@@ -97,7 +97,14 @@ damage:
                           # still go through the normal damage so the kill is credited). true = vanilla hurt effect.
 # Splatters and craters are item displays lit by the block they lie on (no fixed brightness since 0.27, so they are
 # dark in the dark like everything else).
-# ---- Blood: lightweight single-entity decals (LightweightBloodDecalManager, 0.42) ----
+# ---- Blood: single-entity procedural puddles (SingleEntityBloodPuddleManager, 0.43; wall streaks 0.42) ----
+# 0.43: FLOOR puddles are procedural and LARGE from the first hit (initial-scale blocks across, a carpet, not a droplet). Every
+# player who is shot keeps bleeding (bleed-ticks, refreshed by each hit, kept on while unconscious); while they stand, crouch,
+# walk slowly or lie over a puddle it grows (volume -> size, sqrt) up to max-scale, swapping to the next of the 5 texture
+# stages (stage_0..4 of one of `families` shapes, 16 by default) so the pixels get finer detail, never bigger. The same display
+# is warped in place (scale eased over interpolation-ticks, centre creeping toward the source); nothing is respawned.
+# The textures are synthesised at pack time from plugins/Firearms/textures/blood_base/blood_core.png, blood_mid.png and the
+# optional blood_edge.png (square colour textures; defaults are written when the folder is empty - replace them and rebuild).
 # Every puddle and every wall streak is ONE display entity (pooled and recycled). A floor puddle lies flush on the real
 # collision surface (full blocks, slabs, stairs, snow layers: surface-offset above it), is turned along the bullet's
 # horizontal exit vector and grows over 15-40 ticks with its anchor sliding forward along that vector. It never stretches a
@@ -119,14 +126,20 @@ blood:
   range: 4.0             # how far behind the victim a wall / floor can be for the spurt along the bullet
   floor-range: 3.0       # how far below the victim the pool under them is looked for
   dry-at: 0.7            # share of blood-lifetime-seconds after which a decal shows the dried textures
-  per-hit: 0.5           # volume one bullet adds (a puddle is full at max-volume)
-  max-volume: 3.0
-  min-size: 0.22         # blocks across: a puddle of almost nothing / the largest (stage 4 is exactly 1.0; bigger stretches it)
-  max-size: 1.0
-  exit-shift: 0.2        # the anchor slides forward along the exit vector by this share of the puddle's size
-  merge-radius: 0.45     # a hit this close (plus a third of the puddle's size) to a puddle feeds it instead of making a new one
-  grow-ticks-min: 15     # a puddle takes this many ticks (random between the two) to reach its new size
-  grow-ticks-max: 40
+  per-hit: 0.5           # volume one bullet adds to the puddle it makes / feeds
+  max-volume: 6.0
+  procedural:
+    families: 16           # shape families (each has 5 stages: 16 x 5 = 80 PNGs)
+    canvas-size: 64        # px of every procedural texture (64 or 128)
+    initial-scale: 1.8     # blocks across at stage 0 (1.6 - 2.4 reads like a carpet of redstone dust)
+    max-scale: 4.2         # the largest a puddle gets (3.5 - 4.5+)
+    growth-k: 1.6          # size = initial + k * sqrt(volume), clamped
+    bleed-growth-rate: 0.2 # volume a bleeding player adds per bleed-interval-ticks
+    bleed-interval-ticks: 10
+    bleed-ticks: 200       # how long a shot player keeps bleeding (each hit refreshes it)
+    merge-radius: 1.5      # blood within this of a puddle on the same level feeds it instead of making a new one
+    interpolation-ticks: 8 # the client-side ooze when a puddle is warped (400 ms)
+    edge-fit-min: 1.2      # a puddle at a ledge shrinks to keep its rim on the floor, but not below this many blocks
   drip-ticks-min: 40     # a wall streak droops over this many ticks (random between the two)
   drip-ticks-max: 120
   drip-min: 0.5          # the streak's length in blocks (random between the two, longer with more blood), cut at the floor
@@ -135,7 +148,7 @@ blood:
   drip-pool-volume: 0.45 # the secondary puddle at the foot of the wall
   extra: 2               # extra spurts around the victim per hit (random directions)
   edge-fit: true         # a puddle shrinks until its rim lies on the same surface level all round (no hanging over a ledge)
-  surface-offset: 0.002  # blocks above the surface the decal floats (z-fighting margin)
+  surface-offset: 0.003  # blocks above the surface the decal floats (z-fighting margin)
   pool-size: 24          # idle displays kept for reuse
   fade-ticks: 12         # a removed decal shrinks away over this long
   # (the 0.35 tile keys seconds, max-cells, pool-threshold, spill-depth, connect-step, tile-scale, footprint-fit are gone)
@@ -325,6 +338,47 @@ flash:
   level: 15
   ticks: 2
   range: 32
+
+# ---- Unconscious / downed state (0.43; UnconsciousStateManager) ----
+# A player who is shot hard collapses: health at or under health-threshold after a hit, hit-shock-threshold hits inside
+# hit-shock-window-seconds, or a lethal NON-head shot while the lethal buffer is ready (it sets downed-health instead of killing; a
+# headshot always kills). For duration-seconds they are a ragdoll (JoltRagdolls, soft dependency) or - without it - lie prone: no
+# weapon, interaction, inventory, block or movement action, the first-person rig stowed (the held gun keeps its ammo, attachments
+# and weapon_instance_uuid), darkness + a tinnitus note, blood under them. Bullets and grenades hit the ragdoll's head / body
+# hitboxes and land on the REAL player (damage x unconscious-damage-multiplier) so they can be finished off; at 0 they die for real,
+# credited to the shooter, with no second ragdoll. They wake where the ragdoll lies (nudged to a spot a player fits).
+# /fa down [player], /fa revive [player] (admins).
+unconscious:
+  enabled: true
+  health-threshold: 6.0
+  hit-shock-threshold: 4
+  hit-shock-window-seconds: 6
+  duration-seconds: 20
+  duration-shock-bonus-seconds: 0     # extra seconds when the collapse came from the shock rule
+  lethal-buffer:
+    enabled: true
+    cooldown-seconds: 120             # so it cannot loop
+    downed-health: 8.0
+  unconscious-damage-multiplier: 1.5  # on top of the zone multiplier (a headshot is still x3 first)
+  hit-blood-volume: 0.6               # blood added under the ragdoll per hit on it
+  bleed-interval-ticks: 15            # the bleeding is kept alive this often while unconscious
+  wake-health: 5.0
+  wake-slowness-seconds: 6
+  kill-on-unconscious-disconnect: false   # true = logging out while down is a death (combat logging)
+  indicator: true                     # the UNCONSCIOUS title and a countdown on the action bar
+  effects:
+    darkness: true
+    tinnitus: true
+  joltragdolls-enabled: true          # false = always the fallback pose
+# JoltRagdolls' API is detected by reflection (name + parameter types); the picks are logged at startup. If a guess is wrong, name
+# the method here (empty = auto). spawn / position / head / impulse / despawn / alive.
+joltragdolls:
+  spawn-method: ""
+  position-method: ""
+  head-method: ""
+  impulse-method: ""
+  despawn-method: ""
+  alive-method: ""
 
 # ---- Shadertoy screen shaders (0.42) ----
 # Drop Shadertoy "Image" shaders (void mainImage(out vec4 fragColor, in vec2 fragCoord)) as .glsl / .fsh into

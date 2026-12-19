@@ -163,6 +163,7 @@ final class DisplayRig {
 
     private void show(Player p, GunType gun, ItemStack held, boolean off) {
         if (off) hideOff(p); else hide(p);
+        if (UnconsciousStateManager.isDown(p.getUniqueId())) return;   // 0.43: stowed while downed; FireController.tick shows it again after waking
         ModelPoses mp = models.get(gun.model());
         if (mp == null || !NmsDisplay.available()) return;
         if (p.getGameMode() == org.bukkit.GameMode.SPECTATOR) return;

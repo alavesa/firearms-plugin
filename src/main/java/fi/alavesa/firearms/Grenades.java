@@ -224,6 +224,7 @@ public final class Grenades implements Listener {
                     if (to.lengthSquared() > 0.01 && w.rayTraceBlocks(at, to.clone().normalize(), to.length(), org.bukkit.FluidCollisionMode.NEVER, true) != null) continue;
                     double amount = t.type.damage() * (1 - d / t.type.radius());
                     if (amount <= 0.5) continue;
+                    if (le instanceof Player up && plugin.unconscious() != null) { double rem = plugin.unconscious().explosion(up, amount, t.thrower, t.type.id()); if (rem < 0) continue; amount = rem; }   // 0.43
                     le.setNoDamageTicks(0);
                     double hp = le.getHealth();
                     Ballistics.applyingDamage = true;

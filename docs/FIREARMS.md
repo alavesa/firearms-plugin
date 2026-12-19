@@ -79,6 +79,39 @@ the gun glides onto the sights. A reload started while aiming keeps the aim (the
 sight); a reload started from the hip cannot be aimed through until it is done. On the sights the gun is dead still
 (0.36, `sway.aim-multiplier` 0): no breathing, no walk or run sway; reload and inspect still play.
 
+## 0.43: procedural carpet blood, the unconscious state
+
+**Blood puddles are procedural and large** (`ProceduralBloodPackBuilder`, `SingleEntityBloodPuddleManager`). A shot makes a puddle
+`blood.procedural.initial-scale` (1.8) blocks across at once. Every shot player bleeds (`bleed-ticks`, refreshed per hit, kept up while
+unconscious) and sheds blood under themselves; blood within `merge-radius` of a puddle on the same level feeds that puddle - ONE display
+entity, never a second - whose scale eases over 8 ticks toward `max-scale` (4.2), centre creeping toward the source, and whose
+`ITEM_MODEL` component alone is switched to the next of 5 texture stages when its size crosses a fifth. The textures (16 families x
+`stage_0..4`, 64 px) are synthesised at pack time from `plugins/Firearms/textures/blood_base/blood_core.png`, `blood_mid.png` and
+optional `blood_edge.png` (square colours; defaults are written when the folder is empty - edit and rebuild the pack): seeded metaballs
++ value noise + tendrils + droplets, one shape field per family, thresholded lower and enveloped wider per stage, so stage k+1 is
+stage k spreading. Models are a flat up quad at y 0.05 with an item definition per texture; no viewmodel-shader marker, no tint. Surface:
+the host block's real collision top + 0.003, fluids rejected; the puddle goes when its floor block is broken. Cap and lifetime are the 0.42
+keys `max-active-blood-decals` (200) and `blood-lifetime-seconds` (300). Wall streaks are unchanged.
+Deviation from the spec's wording: the display gets explicit translation / rotation / scale components (Bukkit `Transformation`), not
+`setTransformationMatrix`: the server splits a matrix with an SVD whose two rotation halves can flip between updates (the 0.41
+spinning-parts bug), and a puddle's scale is exactly the degenerate case; and no `shade: false` (the key does not exist in 26.3).
+
+**Unconscious state** (`UnconsciousStateManager`, `JoltRagdollBridge`; config `unconscious:`). Triggers: health at or under
+`health-threshold` after a hit, `hit-shock-threshold` hits in `hit-shock-window-seconds`, or a lethal non-head shot (the lethal buffer sets
+`downed-health` instead; cooldown; a headshot always kills). For `duration-seconds` the player has no actions at all (events cancelled,
+rig stowed, the held stack untouched, so ammo / attachments / `weapon_instance_uuid` are as they were and the rig returns by itself
+after waking), sees darkness, and a ragdoll body lies where they fell: JoltRagdolls' physics body with the real player hidden and their
+camera riding its head, or - without it - the player lying prone, visible. Two pooled Interaction hitboxes (head, body; axis-aligned
+stand-ins for the prone body) follow the ragdoll every tick and are what bullets and grenades hit; the hit lands on the real player's
+health (`unconscious-damage-multiplier`, zones and armour as normal), so they can be finished: at 0 the ragdoll is removed first (no second
+body), the player is put at its final position and dies, credited to the shooter. Waking (timer or `/fa revive`) puts the player at the
+ragdoll's exact final position, moved at most 1 block up / 0.5 sideways (120 candidates, no lava, never under the world) to a spot a
+0.6 x 1.8 x 0.6 body fits, with `wake-health` and slowness. `/fa down [player]`, `/fa revive [player]`. Quit / kick / world unload /
+disable remove the ragdoll and hitboxes and restore visibility (`kill-on-unconscious-disconnect`).
+JoltRagdolls' API was not available here: the bridge finds its spawn / position / head / impulse / despawn methods by name and parameter
+types, logs what it picked at startup (`Unconscious state: ...`) and falls back to the prone pose when it finds no spawn + position
+method; `joltragdolls.*-method` names force a pick.
+
 ## 0.42: shields without posture, live stance editing, single-entity blood, Shadertoy shaders, the flash on the barrel
 
 **Shields keep the sway, lose the posture.** The animator now composes TWO layers per player: the gun's (idle / sprint carry /

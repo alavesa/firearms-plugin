@@ -1,5 +1,7 @@
 package fi.alavesa.firearms;
 
+import io.papermc.paper.datacomponent.DataComponentTypes;
+import net.kyori.adventure.key.Key;
 import org.bukkit.Bukkit;
 import org.bukkit.FluidCollisionMode;
 import org.bukkit.Location;
@@ -12,6 +14,7 @@ import org.bukkit.entity.ArmorStand;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.ItemDisplay;
 import org.bukkit.entity.LivingEntity;
+import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.BlockBreakEvent;
@@ -37,6 +40,8 @@ import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.ArrayDeque;
+import java.util.HashMap;
+import java.util.function.Function;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Iterator;
@@ -67,11 +72,11 @@ import java.util.concurrent.ThreadLocalRandom;
  * Tangent frames (U, V, n right-handed: U x V = n): UP (+X, -Z), DOWN (+X, +Z), NORTH (-X, +Y), SOUTH (+X, +Y),
  * EAST (-Z, +Y), WEST (+Z, +Y). A model's visible face has texture-right along +U and texture-up along +V.
  */
-public final class LightweightBloodDecalManager implements Listener {
+public final class SingleEntityBloodPuddleManager implements Listener {
     public static final String TAG = "firearms_blood";
     static final String MODEL_DIR = "blood/";
-    /** Floor stage k is a (16k x 16k) px texture shown at 0.25k blocks (64 px per block, whatever the stage). */
-    public static final int FLOOR_STAGES = 4;
+    /** 0.43: a procedural puddle family has this many growth stages (stage_0 .. stage_4). */
+    public static final int PROC_STAGES = 5;
     /** Wall stage k is a 16 px wide, WALL_H[k-1] px tall texture shown 0.25 blocks wide and WALL_H/64 blocks tall. */
     public static final int[] WALL_H = {16, 22, 30, 40, 54, 72, 96};
     public static final int WALL_STAGES = WALL_H.length;
@@ -149,12 +154,14 @@ public final class LightweightBloodDecalManager implements Listener {
         final int bx, by, bz;               // the block the decal lies on (its removal removes the decal)
         final int fx, fy, fz;               // the block in front of the face (a block placed there covers the decal)
         final double dx, dz;                // floor: the horizontal exit direction (unit), wall: unused
-        final double yaw;                   // floor: the model's rotation about world Y so that texture-right points along (dx, dz)
+        final double yaw;                   // floor: the puddle's random rotation about world Y
+        final int family;                   // floor: the procedural texture family
+        double biasX, biasZ;                // floor: the drift of the puddle's centre toward where the blood comes from (blocks)
         final String style;
         boolean dried;
         ItemDisplay disp;
         int born, touched;
-        int stage;                          // the model currently shown (floor 1..4, wall 1..7)
+        int stage;                          // the model currently shown (floor 0..4, wall 1..7)
         // floor puddle
         double volume, size, startSize, targetSize;
         // wall streak
@@ -162,12 +169,12 @@ public final class LightweightBloodDecalManager implements Listener {
         boolean reachesFloor, poolSpawned; int poolBx, poolBy, poolBz;
         // shared growth clock
         int growStart, growTicks; boolean growing;
-        Decal(int id, UUID world, boolean wall, BlockFace face, double x, double y, double z, Block on, Block front, double dx, double dz, String style) {
+        Decal(int id, UUID world, boolean wall, BlockFace face, double x, double y, double z, Block on, Block front, double dx, double dz, String style, double yaw, int family) {
             this.id = id; this.world = world; this.wall = wall; this.face = face; this.x = x; this.y = y; this.z = z;
             this.bx = on.getX(); this.by = on.getY(); this.bz = on.getZ();
             this.fx = front.getX(); this.fy = front.getY(); this.fz = front.getZ();
             this.dx = dx; this.dz = dz; this.style = style;
-            this.yaw = Math.atan2(-dz, dx);
+            this.yaw = yaw; this.family = family;
         }
     }
 
@@ -176,9 +183,15 @@ public final class LightweightBloodDecalManager implements Listener {
     private final Map<Integer, Decal> decals = new LinkedHashMap<>();   // oldest (least recently fed) first
     private final ArrayDeque<UUID> idle = new ArrayDeque<>();           // pooled, emptied displays
     private int nextId = 1;
+    private final Map<Long, List<Decal>> puddleIndex = new HashMap<>();   // chunk bucket -> floor puddles (O(1) merge lookups)
+    private final Map<UUID, Integer> bleedUntil = new HashMap<>();        // who is bleeding, until which game tick
+    private Function<UUID, Location> bleedPoint = id -> { Player pl = Bukkit.getPlayer(id); return pl == null ? null : pl.getLocation(); };
+    private org.bukkit.scheduler.BukkitTask bleeder;
+    private final Vector3f tmpT = new Vector3f(), tmpS = new Vector3f();
+    private final Quaternionf tmpQ = new Quaternionf(), tmpId = new Quaternionf();
     private org.bukkit.scheduler.BukkitTask ticker;
 
-    public LightweightBloodDecalManager(FirearmsPlugin plugin, Registry registry) {
+    public SingleEntityBloodPuddleManager(FirearmsPlugin plugin, Registry registry) {
         this.plugin = plugin;
         this.registry = registry;
     }
@@ -186,6 +199,7 @@ public final class LightweightBloodDecalManager implements Listener {
     public void start() {
         plugin.getServer().getPluginManager().registerEvents(this, plugin);
         ticker = plugin.getServer().getScheduler().runTaskTimer(plugin, this::tick, 20L, 2L);
+        bleeder = plugin.getServer().getScheduler().runTaskTimer(plugin, this::tickBleeding, 20L, Math.max(2, plugin.getConfig().getInt("blood.procedural.bleed-interval-ticks", 10)));
         // leftovers of a crash: entities are non-persistent, but a world that was not saved cleanly may still hold them
         int swept = 0;
         for (World w : plugin.getServer().getWorlds()) for (Entity e : w.getEntitiesByClass(ItemDisplay.class)) if (e.getScoreboardTags().contains(TAG)) { e.remove(); swept++; }
@@ -205,33 +219,28 @@ public final class LightweightBloodDecalManager implements Listener {
 
     // ------------------------------------------------------------------ sizes and stages (pure, unit tested)
 
-    /** The native width (blocks) of floor stage k: the texture's pixels at 64 px per block. */
-    static double floorNative(int stage) { return stage * 0.25; }
-    /** The floor stage whose model shows a puddle of this size without stretching it more than it must: the smallest stage
-     *  big enough, 1..4. */
-    static int floorStage(double size) {
-        for (int k = 1; k <= FLOOR_STAGES; k++) if (size <= floorNative(k) + 1e-9) return k;
-        return FLOOR_STAGES;
-    }
     /** The wall stage for a streak of this height (blocks): the smallest texture at least that tall, 1..7. */
     static int wallStage(double height) {
         for (int k = 1; k <= WALL_STAGES; k++) if (height <= WALL_H[k - 1] * PX + 1e-9) return k;
         return WALL_STAGES;
     }
-    /** Puddle size (blocks across) for a volume: sqrt growth from min to max (1.0 volume unit = max-volume of blood). */
+    /** Puddle size (blocks across) for a volume: the initial (large) size at nothing, growing with the square root of the
+     *  volume at {@code bleed-growth-k}, clamped to the maximum. */
     double sizeFor(double volume) {
-        double mv = Math.max(0.1, cfg("max-volume", 3.0)), lo = cfg("min-size", 0.22), hi = cfg("max-size", 1.0);
-        return lo + (hi - lo) * Math.sqrt(Math.max(0, Math.min(1, volume / mv)));
+        double base = cfg("procedural.initial-scale", 1.8), max = Math.max(base, cfg("procedural.max-scale", 4.2)), k = cfg("procedural.growth-k", 1.6);
+        return Math.max(base, Math.min(max, base + k * Math.sqrt(Math.max(0, volume))));
     }
-    /** How far the puddle's anchor has slid forward along the exit vector at this size (blocks). */
-    double shiftFor(double size) { return size * cfg("exit-shift", 0.2); }
+    /** The growth stage 0..4 of a puddle of this size: the share of the way from the initial to the maximum size, in fifths. */
+    static int stageOf(double size, double base, double max) {
+        if (max <= base) return 0;
+        double f = (size - base) / (max - base);
+        return Math.max(0, Math.min(PROC_STAGES - 1, (int) Math.floor(f * PROC_STAGES)));
+    }
+    int stageFor(double size) { double base = cfg("procedural.initial-scale", 1.8); return stageOf(size, base, Math.max(base, cfg("procedural.max-scale", 4.2))); }
+    int families() { return Math.max(1, plugin.getConfig().getInt("blood.procedural.families", 16)); }
     static double ease(double t) { t = Math.max(0, Math.min(1, t)); return t * t * (3 - 2 * t); }
     /** The wall streak's droop: slow at first, then gravity pulls it. */
     static double droop(double t) { t = Math.max(0, Math.min(1, t)); return Math.pow(t, 1.6); }
-    /** The model rotation of a floor / ceiling puddle: texture-right turned about world Y onto the horizontal exit vector. */
-    static Quaternionf floorRotation(BlockFace face, double dx, double dz) {
-        return new Quaternionf().rotateY((float) Math.atan2(-dz, dx)).mul(frame(face));
-    }
 
     // ------------------------------------------------------------------ entry points
 
@@ -293,97 +302,166 @@ public final class LightweightBloodDecalManager implements Listener {
 
     // ------------------------------------------------------------------ floor puddles
 
-    /** Feed the puddle near this point, or lay a new one flush on the surface (UP: a floor, DOWN: a ceiling). */
+    /** The item model key of a procedural puddle: firearms:blood/puddle_f<family>_s<stage>. */
+    static String puddleKey(int family, int stage) { return "blood/puddle_f" + family + "_s" + stage; }
+    private ItemStack puddleStack(int family, int stage) {
+        ItemStack st = new ItemStack(Material.PAPER);
+        st.setData(DataComponentTypes.ITEM_MODEL, Key.key("firearms", puddleKey(family, stage)));
+        return st;
+    }
+
+    private static long bucket(int cx, int cz) { return ((long) cx << 32) ^ (cz & 0xffffffffL); }
+    private static long bucketOf(double x, double z) { return bucket((int) Math.floor(x / 16.0), (int) Math.floor(z / 16.0)); }
+
+    /** Feed the puddle near this point, or lay a new LARGE one flush on the surface (UP; a ceiling gets the same puddle upside down
+     *  - there the entity is only shown). The surface is the host block's real collision top: full block, slab, stair, snow layer. */
     boolean floor(Block b, BlockFace face, Location hit, double volume, Vector flow, String style) {
         World w = b.getWorld();
+        if (face != BlockFace.UP) return false;
         double lx = clamp01(hit.getX() - b.getX()), ly = clamp01(hit.getY() - b.getY()), lz = clamp01(hit.getZ() - b.getZ());
         Surface sf = surface(b, face, lx, ly, lz);
         if (sf == null || !sf.usable()) return false;
         double coord = coordWorld(b, face, sf.coord());
-        double lift = cfg("surface-offset", 0.002) * (face == BlockFace.UP ? 1 : -1);
-        Decal near = findPuddle(w, hit.getX(), hit.getZ(), coord + lift, face);
-        if (near != null) { feed(near, volume); return true; }
+        double lift = cfg("surface-offset", 0.003);
+        Decal near = findPuddle(w, hit.getX(), hit.getZ(), coord + lift);
+        if (near != null) { feed(near, volume, hit.getX(), hit.getZ()); return true; }
         makeRoom();
-        int[] n = normal(face);
-        Block front = b.getRelative(n[0], n[1], n[2]);
-        Decal d = new Decal(nextId++, w.getUID(), false, face, hit.getX(), coord + lift, hit.getZ(), b, front, flow.getX(), flow.getZ(), style);
-        d.volume = Math.min(volume, cfg("max-volume", 3.0));
-        d.size = d.startSize = Math.max(0.05, fitSize(d, 0.6 * sizeFor(d.volume)));   // it starts as a small splash that grows
-        d.targetSize = fitSize(d, sizeFor(d.volume));
-        d.stage = floorStage(d.size);
+        Block front = b.getRelative(0, 1, 0);
+        var rnd = ThreadLocalRandom.current();
+        Decal d = new Decal(nextId++, w.getUID(), false, face, hit.getX(), coord + lift, hit.getZ(), b, front, flow.getX(), flow.getZ(), style, rnd.nextDouble() * Math.PI * 2, rnd.nextInt(families()));
+        d.volume = Math.min(Math.max(volume, 0.05), cfg("max-volume", 6.0));
+        d.size = d.startSize = fitSize(d, cfg("procedural.initial-scale", 1.8));   // starts LARGE: a heavily scaled carpet, never a droplet
+        d.targetSize = Math.max(d.size, fitSize(d, sizeFor(d.volume)));
+        d.stage = stageFor(d.size);
         int t = now();
         d.born = d.touched = t;
-        ItemDisplay disp = acquire(new Location(w, d.x, d.y, d.z), model(style, false, d.stage), floorTransform(d, d.size));
+        ItemDisplay disp = acquire(new Location(w, d.x, d.y, d.z), puddleStack(d.family, d.stage), floorTransform(d, d.size));
         if (disp == null) return false;
         d.disp = disp;
         decals.put(d.id, d);
+        puddleIndex.computeIfAbsent(bucketOf(d.x, d.z), k -> new ArrayList<>()).add(d);
         startGrowth(d, t);
         return true;
     }
 
-    private Decal findPuddle(World w, double x, double z, double y, BlockFace face) {
+    /** The existing puddle within the merge radius on the same surface level (|dy| < 0.15), found through the chunk buckets. */
+    private Decal findPuddle(World w, double x, double z, double y) {
         UUID id = w.getUID();
-        double reach = cfg("merge-radius", 0.45);
+        double reach = cfg("procedural.merge-radius", 1.5);
+        int cx = (int) Math.floor(x / 16.0), cz = (int) Math.floor(z / 16.0);
         Decal best = null; double bestD = Double.MAX_VALUE;
-        for (Decal d : decals.values()) {
-            if (d.wall || d.face != face || !d.world.equals(id) || Math.abs(d.y - y) > 0.12) continue;
-            double dist = Math.hypot(d.x - x, d.z - z);
-            if (dist <= reach + d.size * 0.35 && dist < bestD) { best = d; bestD = dist; }
+        for (int ox = -1; ox <= 1; ox++) for (int oz = -1; oz <= 1; oz++) {
+            List<Decal> list = puddleIndex.get(bucket(cx + ox, cz + oz));
+            if (list == null) continue;
+            for (Decal d : list) {
+                if (!d.world.equals(id) || Math.abs(d.y - y) > 0.15) continue;
+                double dist = Math.hypot(d.x - x, d.z - z);
+                if (dist <= reach && dist < bestD) { best = d; bestD = dist; }
+            }
         }
         return best;
     }
 
-    /** More blood in an existing puddle: its volume, target size and so its stage rise (it never stacks a second puddle). */
-    private void feed(Decal d, double volume) {
-        d.volume = Math.min(cfg("max-volume", 3.0), d.volume + volume);
+    /** More blood in an existing puddle: its volume grows, the timer is refreshed, and the SAME display is warped in place - its scale
+     *  eased over 8 ticks, its centre drifting toward where the blood came from, its model upgraded when a stage threshold is crossed.
+     *  Nothing is respawned. */
+    private void feed(Decal d, double volume, double fromX, double fromZ) {
+        d.volume = Math.min(cfg("max-volume", 6.0), d.volume + volume);
         d.dried = false;
         d.targetSize = Math.max(d.size, fitSize(d, sizeFor(d.volume)));
+        // the creep: the centre leans toward the source, never further than a fifth of the puddle's size
+        double ox = fromX - d.x, oz = fromZ - d.z, len = Math.hypot(ox, oz);
+        if (len > 1e-3) {
+            double lim = 0.2 * d.targetSize, step = Math.min(len, 0.08 * d.targetSize);
+            d.biasX += ox / len * step; d.biasZ += oz / len * step;
+            double bl = Math.hypot(d.biasX, d.biasZ);
+            if (bl > lim) { d.biasX *= lim / bl; d.biasZ *= lim / bl; }
+        }
         int t = now();
         d.touched = t;
         decals.remove(d.id); decals.put(d.id, d);   // most recently fed goes last
-        setModelIfChanged(d, false);
         startGrowth(d, t);
     }
 
     private void startGrowth(Decal d, int t) {
         d.startSize = d.size; d.startH = d.h;
         d.growStart = t;
-        int lo = Math.max(2, cfgI("grow-ticks-min", 15)), hi = Math.max(lo, cfgI("grow-ticks-max", 40));
-        d.growTicks = lo + ThreadLocalRandom.current().nextInt(hi - lo + 1);
+        d.growTicks = d.wall ? Math.max(2, cfgI("drip-ticks-min", 40)) : Math.max(2, cfgI("procedural.interpolation-ticks", 8));
         d.growing = true;
     }
 
-    /** The largest size <= `want` whose rim lies on the same surface level all round (a puddle at a ledge shrinks to fit
-     *  instead of hanging in the air). The rim of the drawn blob is about 0.4 of the quad. */
+    /** The largest size <= `want` whose rim lies on the same surface level all round (a puddle at a ledge shrinks to fit instead
+     *  of hanging in the air, but never below procedural.edge-fit-min, so a puddle in a 1-wide corridor stays a carpet). */
     double fitSize(Decal d, double want) {
         World w = plugin.getServer().getWorld(d.world);
         if (w == null || !plugin.getConfig().getBoolean("blood.edge-fit", true)) return want;
+        double min = Math.min(want, cfg("procedural.edge-fit-min", 1.2));
         double size = want;
-        double min = cfg("min-size", 0.22);
-        for (int tries = 0; tries < 5 && size > min; tries++) {
+        for (int tries = 0; tries < 4 && size > min; tries++) {
             if (rimSupported(w, d, size)) return size;
-            size = Math.max(min, size * 0.8);
+            size = Math.max(min, size * 0.85);
         }
         return size;
     }
+    /** At least 6 of the 8 rim points lie on the puddle's own surface level (a wall corner or a 1-block gap in the ring is fine). */
     private boolean rimSupported(World w, Decal d, double size) {
-        double r = size * 0.4, shift = shiftFor(size);
-        double cx = d.x + d.dx * shift, cz = d.z + d.dz * shift;
-        double dirY = d.face == BlockFace.UP ? -1 : 1;
+        double r = size * 0.4;
+        double cx = d.x + d.biasX, cz = d.z + d.biasZ;
+        int ok = 0;
         for (int i = 0; i < 8; i++) {
             double a = i * Math.PI / 4;
-            double px = cx + Math.cos(a) * r, pz = cz + Math.sin(a) * r;
-            Location from = new Location(w, px, d.y - dirY * 0.25, pz);
-            RayTraceResult hit = w.rayTraceBlocks(from, new Vector(0, dirY, 0), 0.5, FluidCollisionMode.NEVER, true);
-            if (hit == null || Math.abs(hit.getHitPosition().getY() - d.y) > 0.07) return false;
+            Location from = new Location(w, cx + Math.cos(a) * r, d.y + 0.25, cz + Math.sin(a) * r);
+            RayTraceResult hit = w.rayTraceBlocks(from, new Vector(0, -1, 0), 0.5, FluidCollisionMode.NEVER, true);
+            if (hit != null && Math.abs(hit.getHitPosition().getY() - d.y) <= 0.07) ok++;
         }
-        return true;
+        return ok >= 6;
     }
 
+    /** The display transformation of a puddle: the model's flat quad (at 0.05 / 16 above the model's floor) lifted onto the entity's
+     *  y, scaled to `size` blocks, turned by its random yaw, centre drifted. Explicit components, not a Matrix4f: the server splits a
+     *  matrix with an SVD whose rotation halves can flip between updates (the 0.41 spinning-parts bug). */
     private Transformation floorTransform(Decal d, double size) {
-        double shift = shiftFor(size);
-        Vector3f tr = new Vector3f((float) (d.dx * shift), 0, (float) (d.dz * shift));
-        return new Transformation(tr, floorRotation(d.face, d.dx, d.dz), new Vector3f((float) size, (float) size, 1f), new Quaternionf());
+        double drift = d.targetSize > 0 ? Math.min(1.0, (size - cfg("procedural.initial-scale", 1.8)) / Math.max(0.1, d.targetSize - cfg("procedural.initial-scale", 1.8) + 1e-6)) : 1.0;
+        tmpT.set((float) d.biasX, 0.496875f, (float) d.biasZ);
+        tmpQ.identity().rotateY((float) d.yaw);
+        tmpS.set((float) size, 1f, (float) size);
+        return new Transformation(new Vector3f(tmpT), new Quaternionf(tmpQ), new Vector3f(tmpS), new Quaternionf(tmpId.identity()));
+    }
+
+    // ------------------------------------------------------------------ bleeding players
+
+    /** A player who is shot keeps bleeding for `ticks` more ticks (refreshed by every hit); while they do, blood is shed under them. */
+    public void startBleeding(UUID who, int ticks) { if (enabled()) bleedUntil.merge(who, now() + Math.max(1, ticks), Math::max); }
+    public void stopBleeding(UUID who) { bleedUntil.remove(who); }
+    public boolean isBleeding(UUID who) { Integer t = bleedUntil.get(who); return t != null && t > now(); }
+    /** Where a bleeding player's blood lands (the unconscious ragdoll's position, else the player's own). Null = none. */
+    public void bleedPointProvider(Function<UUID, Location> p) { this.bleedPoint = p; }
+
+    private void tickBleeding() {
+        if (bleedUntil.isEmpty() || !enabled()) return;
+        int t = now();
+        double per = cfg("procedural.bleed-growth-rate", 0.2);
+        for (Iterator<Map.Entry<UUID, Integer>> it = bleedUntil.entrySet().iterator(); it.hasNext(); ) {
+            var e = it.next();
+            Player p = Bukkit.getPlayer(e.getKey());
+            if (e.getValue() <= t || p == null || !p.isOnline() || p.isDead()) { it.remove(); continue; }
+            Location at = bleedPoint.apply(e.getKey());
+            if (at == null || at.getWorld() == null) continue;
+            shed(at, per, p.getLocation().getDirection().setY(0));
+        }
+    }
+
+    /** Blood lands on the ground under `at` (a downward trace that ignores fluids; water, lava and bubble columns reject it). */
+    public boolean shed(Location at, double volume, Vector flow) {
+        World w = at.getWorld();
+        RayTraceResult hit = w.rayTraceBlocks(at.clone().add(0, 0.4, 0), new Vector(0, -1, 0), cfg("floor-range", 3.0) + 0.4, FluidCollisionMode.NEVER, true);
+        if (hit == null || hit.getHitBlock() == null || hit.getHitBlockFace() != BlockFace.UP) return false;
+        Block b = hit.getHitBlock();
+        if (Ballistics.isLiquid(b)) return false;
+        Location p = hit.getHitPosition().toLocation(w);
+        if (Ballistics.isLiquid(w.getBlockAt(p.getBlockX(), (int) Math.floor(p.getY() + 0.02), p.getBlockZ())) || Ballistics.isLiquid(b.getRelative(0, 1, 0))) return false;   // the floor of a pool: no blood
+        Vector f = flow == null || flow.lengthSquared() < 1e-6 ? new Vector(1, 0, 0) : flow;
+        return floor(b, BlockFace.UP, at.getY() > p.getY() ? new Location(w, at.getX(), p.getY(), at.getZ()) : p, volume, f, "default");
     }
 
     // ------------------------------------------------------------------ wall streaks
@@ -405,13 +483,13 @@ public final class LightweightBloodDecalManager implements Listener {
         double top = hit.getY() + 0.10;
         double ax = n[0] != 0 ? coord + off * n[0] : hit.getX(), az = n[2] != 0 ? coord + off * n[2] : hit.getZ();
         Block front = b.getRelative(n[0], n[1], n[2]);
-        Decal d = new Decal(nextId++, w.getUID(), true, face, ax, top, az, b, front, 0, 0, style);
+        Decal d = new Decal(nextId++, w.getUID(), true, face, ax, top, az, b, front, 0, 0, style, 0, 0);
         d.h = d.startH = WALL_H[0] * PX;
         planDrip(d, w, volume);
         d.stage = wallStage(d.h);
         int t = now();
         d.born = d.touched = t;
-        ItemDisplay disp = acquire(new Location(w, d.x, d.y, d.z), model(style, true, d.stage), wallTransform(d, d.h));
+        ItemDisplay disp = acquire(new Location(w, d.x, d.y, d.z), registry.buildDecal(model(style, true, d.stage)), wallTransform(d, d.h));
         if (disp == null) return false;
         d.disp = disp;
         decals.put(d.id, d);
@@ -485,7 +563,7 @@ public final class LightweightBloodDecalManager implements Listener {
             if (d.growing) grow(d, t);
             int age = t - d.touched;
             if (age >= life) { gone.add(d); continue; }
-            if (age >= dryAt && !d.dried) { d.dried = true; setModelIfChanged(d, true); }
+            if (age >= dryAt && !d.dried && d.wall) { d.dried = true; setModelIfChanged(d, true); }
         }
         for (Decal d : gone) retire(d, d.disp != null && d.disp.isValid());
     }
@@ -510,13 +588,21 @@ public final class LightweightBloodDecalManager implements Listener {
             double k = ease(f);
             d.size = d.startSize + (d.targetSize - d.startSize) * k;
             if (done) d.size = d.targetSize;
-            int stage = floorStage(d.size);
-            boolean swap = stage != d.stage;
-            d.stage = stage;
-            if (swap) d.disp.setItemStack(registry.buildDecal(model(d.dried ? "dried" : d.style, false, stage)));
-            push(d, floorTransform(d, d.size), swap ? 0 : 2);
+            upgradeStage(d);
+            push(d, floorTransform(d, d.targetSize), Math.max(1, d.growTicks));   // the client eases it (interpolation-ticks, 8 = 400 ms)
             if (done) d.growing = false;
         }
+    }
+
+    /** When the puddle's size has crossed a stage threshold, ONLY the item model of the same display changes. */
+    private void upgradeStage(Decal d) {
+        int stage = stageFor(d.size);
+        if (stage == d.stage) return;
+        d.stage = stage;
+        ItemStack cur = d.disp.getItemStack();
+        if (cur == null || cur.getType().isAir()) cur = new ItemStack(Material.PAPER);
+        cur.setData(DataComponentTypes.ITEM_MODEL, Key.key("firearms", puddleKey(d.family, stage)));
+        d.disp.setItemStack(cur);
     }
 
     /** The streak touched the floor: a puddle forms at the foot of the wall and spreads away from it. */
@@ -542,16 +628,15 @@ public final class LightweightBloodDecalManager implements Listener {
     }
 
     private void setModelIfChanged(Decal d, boolean dry) {
-        if (d.disp == null || !d.disp.isValid()) return;
-        d.disp.setItemStack(registry.buildDecal(model(dry || d.dried ? "dried" : d.style, d.wall, d.stage)));
+        if (d.disp == null || !d.disp.isValid() || !d.wall) return;
+        d.disp.setItemStack(registry.buildDecal(model(dry || d.dried ? "dried" : d.style, true, d.stage)));
     }
 
     // ------------------------------------------------------------------ the display pool
 
     /** A display with this model and transformation at `at`: an idle one from the pool, else a new one. */
-    private ItemDisplay acquire(Location at, String model, Transformation tf) {
+    private ItemDisplay acquire(Location at, ItemStack stack, Transformation tf) {
         World w = at.getWorld();
-        ItemStack stack = registry.buildDecal(model);
         float range = (float) cfg("view-range", 1.0);
         while (!idle.isEmpty()) {
             Entity e = Bukkit.getEntity(idle.pollFirst());
@@ -571,6 +656,9 @@ public final class LightweightBloodDecalManager implements Listener {
                 disp.setPersistent(false);
                 disp.addScoreboardTag(TAG);
                 disp.setViewRange(range);
+                disp.setBillboard(org.bukkit.entity.Display.Billboard.FIXED);
+                disp.setShadowRadius(0f); disp.setShadowStrength(0f);
+                disp.setInterpolationDelay(0); disp.setInterpolationDuration(Math.max(1, cfgI("procedural.interpolation-ticks", 8)));
                 disp.setTransformation(tf);
             });
         } catch (Exception e) {
@@ -592,6 +680,7 @@ public final class LightweightBloodDecalManager implements Listener {
     /** Take a decal away. `fade`: shrink it out over blood.fade-ticks first, then recycle the display. */
     private void retire(Decal d, boolean fade) {
         decals.remove(d.id);
+        if (!d.wall) { List<Decal> bl = puddleIndex.get(bucketOf(d.x, d.z)); if (bl != null) { bl.remove(d); if (bl.isEmpty()) puddleIndex.remove(bucketOf(d.x, d.z)); } }
         ItemDisplay e = d.disp;
         d.disp = null; d.growing = false;
         if (e == null || !e.isValid()) return;
@@ -600,7 +689,7 @@ public final class LightweightBloodDecalManager implements Listener {
         e.setInterpolationDuration(ticks);
         e.setInterpolationDelay(0);
         Transformation cur = e.getTransformation();
-        e.setTransformation(new Transformation(cur.getTranslation(), cur.getLeftRotation(), new Vector3f(0.001f, 0.001f, 1f), cur.getRightRotation()));
+        e.setTransformation(new Transformation(cur.getTranslation(), cur.getLeftRotation(), d.wall ? new Vector3f(0.001f, 0.001f, 1f) : new Vector3f(0.001f, 1f, 0.001f), cur.getRightRotation()));
         plugin.getServer().getScheduler().runTaskLater(plugin, () -> release(e), ticks + 1L);
     }
 
@@ -769,14 +858,14 @@ public final class LightweightBloodDecalManager implements Listener {
     @EventHandler(ignoreCancelled = true) public void onPistonBack(BlockPistonRetractEvent e) { blockChanged(e.getBlock()); for (Block b : e.getBlocks()) { blockChanged(b); blockChanged(b.getRelative(e.getDirection())); } }
     @EventHandler public void onWorldUnload(WorldUnloadEvent e) {
         UUID w = e.getWorld().getUID();
-        for (Decal d : new ArrayList<>(decals.values())) if (d.world.equals(w)) { decals.remove(d.id); if (d.disp != null) d.disp.remove(); }
+        for (Decal d : new ArrayList<>(decals.values())) if (d.world.equals(w)) { retire(d, false); if (d.disp != null) d.disp.remove(); }
         idle.removeIf(id -> { Entity en = Bukkit.getEntity(id); if (en == null) return true; if (en.getWorld().getUID().equals(w)) { en.remove(); return true; } return false; });
     }
 
     /** Remove every decal and every pooled display (the plugin keeps running). */
     public void clearDecals() {
         for (Decal d : new ArrayList<>(decals.values())) { if (d.disp != null) d.disp.remove(); }
-        decals.clear();
+        decals.clear(); puddleIndex.clear();
         for (UUID id : idle) { Entity e = Bukkit.getEntity(id); if (e != null) e.remove(); }
         idle.clear();
         for (World w : plugin.getServer().getWorlds()) for (Entity e : w.getEntitiesByClass(ItemDisplay.class)) if (e.getScoreboardTags().contains(TAG)) e.remove();
@@ -786,11 +875,13 @@ public final class LightweightBloodDecalManager implements Listener {
     public void clearAll() {
         clearDecals();
         if (ticker != null) { ticker.cancel(); ticker = null; }
+        if (bleeder != null) { bleeder.cancel(); bleeder = null; }
+        bleedUntil.clear();
     }
 
     // ------------------------------------------------------------------ the pack: stage models per style
 
-    /** custom_model_data string of a stage model: blood/floor_2 (default style), blood/fresh/wall_5 ... */
+    /** custom_model_data string of a wall stage model: blood/wall_5 (default style), blood/fresh/wall_5 ... (floor puddles are procedural: puddleKey) */
     public static String modelName(String style, boolean wall, int stage) {
         String s = style == null || style.isEmpty() || style.equals("default") ? "" : style + "/";
         return MODEL_DIR + s + (wall ? "wall_" : "floor_") + stage;
@@ -798,44 +889,6 @@ public final class LightweightBloodDecalManager implements Listener {
     /** Where an artist's own texture of a stage lives: models/blood/&lt;style&gt;/&lt;floor|wall&gt;_&lt;stage&gt;.png. */
     public static java.io.File textureFile(java.io.File modelsDir, String style, boolean wall, int stage) {
         return new java.io.File(new java.io.File(new java.io.File(modelsDir, "blood"), style), (wall ? "wall_" : "floor_") + stage + ".png");
-    }
-
-    /** The generated texture of a floor puddle stage: (16k x 16k) px, a blob stretched along +x (the exit direction: the
-     *  rear is short and round, the front longer, with finger-like tendrils from stage 2 and spatter beyond the front). */
-    public static byte[] floorPng(int stage, long seed, Style style) throws IOException {
-        if (style == null) style = BUILTIN.get("default");
-        stage = Math.max(1, Math.min(FLOOR_STAGES, stage));
-        int S = 16 * stage;
-        BufferedImage img = new BufferedImage(S, S, BufferedImage.TYPE_INT_ARGB);
-        double cx = S * 0.44, cy = S * 0.5;
-        double front = S * 0.30, rear = S * 0.22, side = S * 0.25;
-        double[] ring = noiseRing(seed, 24);
-        double[] lobeAng = {0.35, -0.42, 0.05}, lobeLen = {0.30, 0.26, 0.20};
-        int lobes = Math.min(3, stage - 1);
-        for (int py = 0; py < S; py++) for (int px = 0; px < S; px++) {
-            double dx = px + 0.5 - cx, dy = py + 0.5 - cy;
-            double ex = dx / (dx >= 0 ? front : rear), ey = dy / side;
-            double rr = Math.sqrt(ex * ex + ey * ey), ang = Math.atan2(dy, dx);
-            double edge = 1 + 0.16 * ringAt(ring, ang);
-            for (int l = 0; l < lobes; l++) { double da = wrap(ang - lobeAng[l]); edge += lobeLen[l] * Math.exp(-(da * da) / 0.05) * (dx > 0 ? 1 : 0); }
-            double h = hash(px, py, seed);
-            int argb = 0;
-            if (rr <= edge) {
-                double toRim = (edge - rr) * Math.min(front, side);
-                double shade = 0.82 + 0.18 * h, rimDark = toRim < 1.4 ? 0.70 + 0.30 * toRim / 1.4 : 1;
-                double gloss = style.shine() > 0 && h > 0.88 && toRim > 2 ? 1 + style.shine() : 1;
-                int r = (int) (style.poolR() * shade * rimDark * gloss), g = (int) (style.poolG() * shade * (gloss > 1 ? 1 + style.shine() * 0.8 : 1)), b = (int) (style.poolB() * shade * (gloss > 1 ? 1 + style.shine() * 0.8 : 1));
-                int a = style.poolAlpha();
-                if (style.shine() < 0 && toRim > 2 && h > 0.35 && h < 0.35 - style.shine() * 0.5) a -= 90;   // dried: flaked-off pixels
-                argb = (clamp(a) << 24) | (clamp(r) << 16) | (clamp(g) << 8) | clamp(b);
-            } else if (rr < edge + 0.55) {
-                // spatter: thinner and denser in front of the puddle (the way the shot went)
-                double p = style.spatter() * (dx > 0 ? 1.9 : 0.5) * Math.exp(-(rr - edge) * 4.0) * (0.7 + 0.3 * stage);
-                if (h < p) argb = (200 << 24) | (clamp((int) (style.splatR() * 0.93)) << 16) | (clamp((int) (style.splatG() * 0.9)) << 8) | clamp((int) (style.splatB() * 0.9));
-            }
-            img.setRGB(px, py, argb);
-        }
-        return png(img);
     }
 
     /** The generated texture of a wall stage: 16 px wide, WALL_H[stage-1] px tall. An impact blob at the top, a streak
