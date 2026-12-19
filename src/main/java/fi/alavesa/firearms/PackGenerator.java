@@ -135,7 +135,7 @@ public final class PackGenerator {
         for (MagType m : registry.mags()) model(dir, m.model(), "mag", done);
         for (AmmoType a : registry.ammos()) model(dir, a.model(), "ammo", done);
         model(dir, plugin.getConfig().getString("craters.model", "crater"), "crater", done);
-        bloodTiles(dir, done);
+        bloodModels(dir, done);
         for (GrenadeType gt : registry.grenades()) model(dir, gt.model(), "grenade", done);
         Set<String> casingModels = new LinkedHashSet<>();
         for (GunType g : registry.guns()) { String c = registry.casingModel(g); if (c != null) casingModels.add(c); }
@@ -224,6 +224,15 @@ public final class PackGenerator {
         for (var fx : FlashlightPostFx.files(plugin.getConfig().getDouble("flashlight.post.dark", 0.35), plugin.getConfig().getDouble("flashlight.post.warm", 1.0),
             plugin.getConfig().getDouble("flashlight.post.radius", 0.45), plugin.getConfig().getDouble("flashlight.post.soft", 0.55), plugin.getConfig().getDouble("flashlight.post.cone", 0.6)).entrySet()) putBytes(fx.getKey(), fx.getValue());   // 0.38: the flashlight's
         report.add("flashbang: post effects " + NS + ":flash_1.." + FlashPostFx.LEVELS + " (post shader, no core shader)");
+        // 0.42: the Shadertoy import: plugins/Firearms/shaders/**.glsl -> post shaders + one post effect per intensity level
+        if (plugin.getConfig().getBoolean("shaders.enabled", true)) {
+            var lib = plugin.rescanShaders(true);
+            int n = 0;
+            for (var r : lib.byId.values()) for (var fx : ShadertoyToMinecraftTranslator.files(r, lib.levels).entrySet()) { putBytes(fx.getKey(), fx.getValue()); n++; }
+            long okCount = lib.byId.values().stream().filter(ShadertoyToMinecraftTranslator.Result::ok).count();
+            if (!lib.byId.isEmpty() || !lib.report.isEmpty()) report.add("shadertoy: " + okCount + " of " + lib.byId.size() + " shader(s) translated into " + n + " pack file(s) (" + lib.levels + " intensity levels each): " + lib.byId.keySet());
+            for (String w : lib.report) warnings.add("shader: " + w);
+        }
         // 0.36: the viewmodel core shader (depth partition + view-bob removal for the rig) and, for hold.mode: shell, the
         // lines shader that hides the envelope's outline. Both glslang-validated for every define set the client uses.
         boolean vmShader = plugin.getConfig().getBoolean("pack.viewmodel-shader", true);
@@ -703,81 +712,93 @@ public final class PackGenerator {
         return out.toByteArray();
     }
 
-    /** The connected-texture blood tiles of {@link ModularBloodPuddleManager}: 32 per texture set (blood.styles) -
-     *  blood/<splat|pool>_<mask 0..15> for the default set, blood/<style>/<splat|pool>_<mask> for the others - each a flat
-     *  two-sided quad (one block at scale 1) with a generated texture, or the artist's own models/blood/<style>/*.png. With
-     *  blood.export-templates every generated tile that has no file yet is written there once, to be edited in place. */
-    private void bloodTiles(File dir, Set<String> done) throws IOException {
+    /** The stage models of {@link LightweightBloodDecalManager} (0.42): per texture set (blood.styles, plus "dried" which a
+     *  decal turns into as it ages) 4 floor puddle stages blood/[style/]floor_1..4 (16k x 16k px squares, 64 px per block) and
+     *  7 wall streak stages blood/[style/]wall_1..7 (16 px wide, 16..96 px tall) - each a flat two-sided quad with a generated
+     *  texture, or the artist's own models/blood/&lt;style&gt;/&lt;floor|wall&gt;_&lt;stage&gt;.png. With blood.export-templates
+     *  every generated texture that has no file yet is written there once, to be edited in place. */
+    private void bloodModels(File dir, Set<String> done) throws IOException {
         int own = 0, exported = 0;
-        List<ModularBloodPuddleManager.Style> styles = ModularBloodPuddleManager.styles(plugin.getConfig());
+        List<LightweightBloodDecalManager.Style> styles = new ArrayList<>(LightweightBloodDecalManager.styles(plugin.getConfig()));
+        if (styles.stream().noneMatch(st -> st.name().equals("dried"))) styles.add(LightweightBloodDecalManager.BUILTIN.get("dried"));
         boolean export = plugin.getConfig().getBoolean("blood.export-templates", true) && !dryRun;
         List<String> names = new ArrayList<>();
-        for (ModularBloodPuddleManager.Style style : styles) {
+        int models = 0;
+        for (LightweightBloodDecalManager.Style style : styles) {
             names.add(style.name());
-            for (boolean pool : new boolean[]{false, true}) for (int mask = 0; mask < 16; mask++) {
-                String name = ModularBloodPuddleManager.modelName(style.name(), pool, mask);
-                if (!done.add(name)) continue;
-                File png = ModularBloodPuddleManager.textureFile(dir, style.name(), pool, mask);
-                byte[] data;
-                if (png.isFile()) { data = Files.readAllBytes(png.toPath()); own++; }
-                else {
-                    data = ModularBloodPuddleManager.tilePng(mask, pool, 7 + mask * 2L + (pool ? 1 : 0) + 97L * names.size(), style);
-                    if (export) {
-                        try { png.getParentFile().mkdirs(); Files.write(png.toPath(), data); exported++; }
-                        catch (IOException e) { warnings.add("blood: could not write the template " + png.getPath() + ": " + e.getMessage()); }
+            for (boolean wall : new boolean[]{false, true}) {
+                int count = wall ? LightweightBloodDecalManager.WALL_STAGES : LightweightBloodDecalManager.FLOOR_STAGES;
+                for (int stage = 1; stage <= count; stage++) {
+                    String name = LightweightBloodDecalManager.modelName(style.name(), wall, stage);
+                    if (!done.add(name)) continue;
+                    File png = LightweightBloodDecalManager.textureFile(dir, style.name(), wall, stage);
+                    byte[] data;
+                    if (png.isFile()) { data = Files.readAllBytes(png.toPath()); own++; }
+                    else {
+                        long seed = 11 + stage * 7L + (wall ? 1000 : 0) + 97L * names.size();
+                        data = wall ? LightweightBloodDecalManager.wallPng(stage, seed, style) : LightweightBloodDecalManager.floorPng(stage, seed, style);
+                        if (export) {
+                            try { png.getParentFile().mkdirs(); Files.write(png.toPath(), data); exported++; }
+                            catch (IOException e) { warnings.add("blood: could not write the template " + png.getPath() + ": " + e.getMessage()); }
+                        }
                     }
+                    String texPath = "assets/" + NS + "/textures/item/" + path(name) + ".png";
+                    files.put(texPath, data);
+                    if (png.isFile() && !wall) animatedTexture(png, data, texPath, null);   // an artist's floor strip of square frames / .mcmeta sidecar; a wall streak is tall on purpose
+                    JsonObject model = new JsonObject();
+                    JsonObject tex = new JsonObject();
+                    tex.addProperty("0", NS + ":item/" + path(name));
+                    tex.addProperty("particle", NS + ":item/" + path(name));
+                    model.add("textures", tex);
+                    JsonArray elements = new JsonArray();
+                    JsonObject e = new JsonObject();
+                    e.add("from", arr(0, 0, 7.99));
+                    e.add("to", arr(16, 16, 8.01));
+                    JsonObject faces = new JsonObject();
+                    // the item display renderer turns the item 180 degrees about Y: the NORTH face is the one seen from outside the block
+                    JsonObject north = new JsonObject(); north.add("uv", arr(0, 0, 16, 16)); north.addProperty("texture", "#0"); faces.add("north", north);
+                    JsonObject south = new JsonObject(); south.add("uv", arr(16, 0, 0, 16)); south.addProperty("texture", "#0"); faces.add("south", south);
+                    e.add("faces", faces);
+                    elements.add(e);
+                    model.add("elements", elements);
+                    JsonObject disp = new JsonObject();
+                    disp.add("fixed", transform(new double[]{0, 0, 0}, new double[]{0, 0, 0}, new double[]{1, 1, 1}));
+                    model.add("display", disp);
+                    put("assets/" + NS + "/models/item/" + path(name) + ".json", GSON.toJson(model));
+                    cmdToModel.put(name, path(name));
+                    cmdKind.put(name, "blood");
+                    models++;
                 }
-                String texPath = "assets/" + NS + "/textures/item/" + path(name) + ".png";
-                files.put(texPath, data);
-                animatedTexture(png, data, texPath, null);
-                JsonObject model = new JsonObject();
-                JsonObject tex = new JsonObject();
-                tex.addProperty("0", NS + ":item/" + path(name));
-                tex.addProperty("particle", NS + ":item/" + path(name));
-                model.add("textures", tex);
-                JsonArray elements = new JsonArray();
-                JsonObject e = new JsonObject();
-                e.add("from", arr(0, 0, 7.99));
-                e.add("to", arr(16, 16, 8.01));
-                JsonObject faces = new JsonObject();
-                // the item display renderer turns the item 180 degrees about Y: the NORTH face is the one seen from outside the block
-                JsonObject north = new JsonObject(); north.add("uv", arr(0, 0, 16, 16)); north.addProperty("texture", "#0"); faces.add("north", north);
-                JsonObject south = new JsonObject(); south.add("uv", arr(16, 0, 0, 16)); south.addProperty("texture", "#0"); faces.add("south", south);
-                e.add("faces", faces);
-                elements.add(e);
-                model.add("elements", elements);
-                JsonObject disp = new JsonObject();
-                disp.add("fixed", transform(new double[]{0, 0, 0}, new double[]{0, 0, 0}, new double[]{1, 1, 1}));
-                model.add("display", disp);
-                put("assets/" + NS + "/models/item/" + path(name) + ".json", GSON.toJson(model));
-                cmdToModel.put(name, path(name));
-                cmdKind.put(name, "blood");
             }
         }
         if (export) {
             File readme = new File(new File(dir, "blood"), "README.txt");
-            if (!readme.isFile()) {
+            if (!readme.isFile() || readText(readme).contains("ModularBloodPuddleManager")) {
                 try {
                     readme.getParentFile().mkdirs();
                     Files.writeString(readme.toPath(), String.join("\n",
-                        "Blood puddle tiles (ModularBloodPuddleManager).",
+                        "Blood decals (LightweightBloodDecalManager, 0.42): ONE display entity per puddle / wall streak.",
                         "",
-                        "One folder per texture set (\"style\", config.yml blood.styles): default/ (also accepted directly in this folder), fresh/, dried/.",
-                        "Each set has 32 PNGs: splat_<mask>.png (the thin stain) and pool_<mask>.png (the dense pool), mask 0..15 = which",
-                        "neighbours of the tile exist: 1 = up/north, 2 = right/east, 4 = down/south, 8 = left/west (a floor tile's up is",
-                        "north; a wall tile's up is up). A connected side must reach the tile edge opaque in the middle (the seam), an open",
-                        "side must be fully transparent on its edge row. Any size is fine (16x16 generated); a vertical strip of square frames",
-                        "becomes an animated texture (frame time from a .png.mcmeta next to it, or 2 ticks).",
+                        "One folder per texture set (\"style\", config.yml blood.styles): default/, fresh/, dried/ (dried is also what every",
+                        "decal turns into as it ages). Each set has floor_1..4.png and wall_1..7.png.",
+                        "  floor_<k>.png  the puddle at growth stage k: a square, 16*k px (16, 32, 48, 64) shown 0.25*k blocks wide (64 px per block).",
+                        "                 Texture-right is the direction the shot travelled: the puddle is turned so that it points along the bullet's exit.",
+                        "                 The puddle swaps to the next stage as it grows, so a bigger puddle has MORE pixels, never bigger ones.",
+                        "  wall_<k>.png   a streak on a wall: 16 px wide, 16 / 22 / 30 / 40 / 54 / 72 / 96 px tall, shown 0.25 blocks wide. The impact blob",
+                        "                 is at the top, the streak runs down; the picture is stretched taller as the streak droops, then swaps to the next.",
+                        "Any texture of these sizes works; keep the proportions (a different size is stretched onto the same footprint).",
                         "",
-                        "The files here were written by /firearms pack from the generated tiles. Edit them and run /firearms pack again;",
-                        "delete a file to get the generated one back. A new set: add its name to blood.styles and drop its 32 files into",
-                        "models/blood/<name>/ (missing files fall back to the generated default look)."), StandardCharsets.UTF_8);
+                        "The files here were written by /firearms pack from the generated textures. Edit them and run /firearms pack again;",
+                        "delete a file to get the generated one back. A new set: add its name to blood.styles and drop its files into",
+                        "models/blood/<name>/ (missing files fall back to the generated default look).",
+                        "The 0.35-0.41 tile files (splat_<mask>.png / pool_<mask>.png) are no longer used and can be deleted."), StandardCharsets.UTF_8);
                 } catch (IOException ignored) { }
             }
         }
-        report.add("blood: " + (32 * names.size()) + " connected puddle tiles in " + names.size() + " texture set(s) " + names + (own > 0 ? ", " + own + " of them your own models/blood/**.png" : "")
-            + (exported > 0 ? ", " + exported + " generated tile(s) written to models/blood/<style>/ to edit" : ""));
+        report.add("blood: " + models + " decal stage models (4 floor + 7 wall stages) in " + names.size() + " texture set(s) " + names + (own > 0 ? ", " + own + " of them your own models/blood/**.png" : "")
+            + (exported > 0 ? ", " + exported + " generated texture(s) written to models/blood/<style>/ to edit" : ""));
     }
+    private static String readText(File f) { try { return Files.readString(f.toPath(), StandardCharsets.UTF_8); } catch (IOException e) { return ""; } }
 
     private void model(File dir, String name, String kind, Set<String> done) throws IOException {
         if (name == null || name.isEmpty() || !done.add(name)) return;

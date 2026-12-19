@@ -130,4 +130,42 @@ class ComposableWeaponAnimatorTest {
         assertEquals(40.0, Math.toDegrees(euler.z), 0.5, "cant roll about the view axis");
         assertEquals(0f, st.offset.y, 1e-6f, "Shift never lifts or sinks the gun");
     }
+
+    @Test
+    void aShieldKeepsTheWalkSwayButTakesNoSprintCarryOrCrouchCant() {
+        ComposableWeaponAnimator an = new ComposableWeaponAnimator(null);
+        ComposableWeaponAnimator.State st = new ComposableWeaponAnimator.State();
+        // a sprinting, crouching player on the move: the gun layer carries the posture, the shield layer only the sway
+        st.sprintW = 1; st.cantProgress = 1; st.walkW = 1; st.runW = 1; st.walkPhase = 0.9; st.speed = 0.3;
+        ComposableWeaponAnimator.Inputs in = new ComposableWeaponAnimator.Inputs(false, true, true, false, false, 0);
+        st.lastIn = in;
+        an.compose(null, st, in);
+        an.composeShield(null, st);
+        Quaternionf gunRot = new Quaternionf(st.rotation), shieldRot = new Quaternionf(st.shieldRotation);
+        assertTrue(gunRot.angle() > Math.toRadians(30), "the gun is canted and carried across the chest: " + Math.toDegrees(gunRot.angle()));
+        assertTrue(shieldRot.angle() < Math.toRadians(6), "the shield only sways (a few degrees of roll / pitch): " + Math.toDegrees(shieldRot.angle()));
+        assertTrue(shieldRot.angle() > 1e-4, "the walk / run sway is kept");
+        assertTrue(st.offset.length() > 0.1, "the sprint offset + the cant shift move the gun");
+        assertTrue(st.shieldOffset.length() < 0.05, "the shield moves only with the sway amplitude: " + st.shieldOffset.length());
+        Matrix4f layer = an.layer(st, new Vector3f(), false, true);
+        assertEquals(st.shieldOffset.x, layer.m30(), 1e-5, "the rig reads the shield layer for a shield");
+    }
+
+    @Test
+    void everyStanceStateHasEditableDefaultsThatLandInTheComposedLayer() {
+        ComposableWeaponAnimator an = new ComposableWeaponAnimator(null);
+        assertEquals(java.util.List.of("IDLE", "CROUCH", "RUN", "ADS", "INSPECT_OFFSET"), ComposableWeaponAnimator.STATES);
+        assertEquals("cant", ComposableWeaponAnimator.keyOf("crouch"));
+        assertEquals("sprint", ComposableWeaponAnimator.keyOf("RUN"));
+        assertEquals("inspect", ComposableWeaponAnimator.keyOf("inspect_offset"));
+        assertNull(ComposableWeaponAnimator.keyOf("fly"));
+        assertArrayEquals(new double[]{0.08, -0.10, 0.12}, an.stateOffset(null, "sprint"), 1e-12);
+        assertArrayEquals(new double[]{0, 0, 40}, an.stateRotation(null, "cant"), 1e-12, "the 0.39 crouch cant is a 40 degree roll");
+        // the sights offset only shows when aiming; the inspect offset only while an inspect clip plays
+        ComposableWeaponAnimator.State st = new ComposableWeaponAnimator.State();
+        st.inspectProgress = 1;
+        ComposableWeaponAnimator.Inputs in = new ComposableWeaponAnimator.Inputs(false, false, false, false, false, 0);
+        an.compose(null, st, in);
+        assertEquals(0, st.offset.length(), 1e-6, "defaults are zero: nothing moves");
+    }
 }

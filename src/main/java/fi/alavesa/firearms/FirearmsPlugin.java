@@ -29,7 +29,8 @@ public final class FirearmsPlugin extends JavaPlugin {
     PackHost packHost;
     DisplayRig rig;
     ComposableWeaponAnimator animator;
-    ModularBloodPuddleManager blood;
+    LightweightBloodDecalManager blood;
+    PostEffectTriggerController shaderTriggers;
     WeaponBallisticsOriginSolver origins;
     Viewmodels viewmodels;
     Flash flash;
@@ -51,11 +52,31 @@ public final class FirearmsPlugin extends JavaPlugin {
     /** Where shots and casings leave the gun: the .bbmodel's barrel / shell_eject locators through the live rig (0.37). */
     public WeaponBallisticsOriginSolver origins() { return origins; }
     public Viewmodels viewmodels() { return viewmodels; }
+    /** 0.42: per-weapon ADS / flashlight screen shaders (imported Shadertoy files). */
+    public PostEffectTriggerController shaderTriggers() { return shaderTriggers; }
+
+    /**
+     * 0.42: (re)read plugins/Firearms/shaders/ - translate every Shadertoy file and hand the library to the trigger controller.
+     * {@code validate}: compile each translated shader with glslang when one is installed (the pack build does).
+     */
+    public ShadertoyToMinecraftTranslator.Library rescanShaders(boolean validate) {
+        File dir = new File(getDataFolder(), "shaders");
+        if (!dir.isDirectory()) {
+            // first start: the four sample shaders, so the format and the config keys are visible
+            for (String sample : new String[]{"ads/thermal_scope.glsl", "ads/acog_lens_vignette.glsl", "ads/sniper_blur.glsl", "flashlight/flashlight_cone_post.glsl"})
+                if (getResource("shaders/" + sample) != null) saveResource("shaders/" + sample, false);
+        }
+        var validator = validate ? ShadertoyToMinecraftTranslator.glslang(getConfig().getString("shaders.glslang", "")) : null;
+        var lib = ShadertoyToMinecraftTranslator.scan(dir, getConfig().getInt("shaders.levels", ShadertoyToMinecraftTranslator.DEFAULT_LEVELS), validator);
+        if (validate && validator == null && !lib.byId.isEmpty()) lib.report.add("(no glslang found - the translated shaders were not compiled here; set shaders.glslang or the GLSLANG env to check them at pack time)");
+        if (shaderTriggers != null) shaderTriggers.library(lib);
+        return lib;
+    }
     public Flash flash() { return flash; }
     public DisplayRig rig() { return rig; }
     public ComposableWeaponAnimator animator() { return animator; }
     /** Blood puddles; other plugins may call blood().splash(world, from, dir, range, volume) for their own wounds. */
-    public ModularBloodPuddleManager blood() { return blood; }
+    public LightweightBloodDecalManager blood() { return blood; }
     /** Guns, mags and the pack's models: Registry#modelItem("vfx/blood_splatter") gives an item showing any pack model. */
     public Registry registry() { return registry; }
     public FireController controller() { return controller; }
@@ -136,9 +157,14 @@ public final class FirearmsPlugin extends JavaPlugin {
         attachmentMenu = new AttachmentMenu(this, registry);
         getServer().getPluginManager().registerEvents(attachmentMenu, this);
         if (getServer().getPluginManager().getPlugin("NxGUI") != null) getLogger().info("NxGUI found: the attachment menu (/firearms attachments) uses the server's own dialogs; an NxGUI front end needs its API.");
+        shaderTriggers = new PostEffectTriggerController(this, registry);
+        getServer().getPluginManager().registerEvents(shaderTriggers, this);
+        var shaderLib = rescanShaders(false);
+        if (!shaderLib.byId.isEmpty()) getLogger().info("Shadertoy shaders: " + shaderLib.byId.size() + " in plugins/Firearms/shaders/ (" + shaderLib.byId.keySet() + ") - run /firearms pack to put them in the pack.");
+        getServer().getScheduler().runTaskTimer(this, shaderTriggers::tick, 1L, 1L);
         flashlights = new Flashlights(this, registry);
         getServer().getScheduler().runTaskTimer(this, flashlights::tick, 1L, 1L);
-        blood = new ModularBloodPuddleManager(this, registry);
+        blood = new LightweightBloodDecalManager(this, registry);
         blood.start();
         controller = new FireController(this, registry, ballistics, casings);
         getServer().getPluginManager().registerEvents(controller, this);
@@ -212,6 +238,7 @@ public final class FirearmsPlugin extends JavaPlugin {
         if (flashlights != null) flashlights.clearAll();
         if (flash != null) flash.clearAll();
         if (blood != null) blood.clearAll();
+        if (shaderTriggers != null) shaderTriggers.clearAll();
         if (animator != null) animator.clearAll();
         if (packHost != null) packHost.stop();
         if (controller != null) controller.shutdown();

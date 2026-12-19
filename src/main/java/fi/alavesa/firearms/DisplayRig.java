@@ -59,6 +59,9 @@ final class DisplayRig {
         // "scale 0 at the rig's origin" (the camera) blended over the tick: a part appearing lerped from the eye to its place -
         // the muzzle flash that flew across the screen as a cube, the cartridge that shot out of the barrel on a reload.
         double[][][] lastShown; boolean[] visible;
+        // 0.42: the muzzle flash is a child of the live BARREL locator while it is on screen: per flash part, the flash's rotation
+        // relative to the barrel's part and its pivot's offset in that part's frame, taken from the first flash frame of a shot
+        double[][][] flashRef; double[] flashScale0;
         String clip; int frame = -1; double stretch = 1; int startTick; Runnable then;
         boolean aiming, spawned;
         double aimT;                                       // 0 = the hip pose H shown, 1 = the aim pose A; stepped by the server between them
@@ -189,6 +192,7 @@ final class DisplayRig {
             a.current = mp.rest;
             a.lastSent = new double[mp.partCmd.length][][];
             a.lastShown = new double[mp.partCmd.length][][]; a.visible = new boolean[mp.partCmd.length];
+            a.flashRef = new double[mp.partCmd.length][][]; a.flashScale0 = new double[mp.partCmd.length];
             if (!gun.isShield()) buildMounts(p, a, held, range);   // 0.38: the attachments
             List<NmsDisplay.Part> real = new ArrayList<>(); for (NmsDisplay.Part pt : a.parts) if (pt != null) real.add(pt);
             for (Mount m : a.mounts) real.add(m.part);
@@ -303,6 +307,7 @@ final class DisplayRig {
             List<NmsDisplay.Part> old = new ArrayList<>(); for (Mount m : a.mounts) old.add(m.part);
             if (!old.isEmpty()) NmsDisplay.remove(p, old);
             buildMounts(p, a, p.getInventory().getItemInMainHand(), (float) plugin.getConfig().getDouble("display.rig.view-range", 1.0));
+            if (a.flashRef != null) java.util.Arrays.fill(a.flashRef, null);
             for (Mount m : a.mounts) { NmsDisplay.transform(m.part, hiddenTransform(), 0); NmsDisplay.spawn(p, m.part); }
             if (a.spacer != null) NmsDisplay.ride(p, a.spacer, riders(a));
             send(p, a, 1, true);
@@ -411,6 +416,7 @@ final class DisplayRig {
         a.then = then;
         a.current = frames.get(0);
         // 0.37: every shot turns the flash by a random angle about the barrel, so no two flashes look alike
+        if (clip.startsWith("fire") && a.flashRef != null) java.util.Arrays.fill(a.flashRef, null);   // 0.42: every shot re-reads where its flash sits against the barrel
         if (clip.startsWith("fire") && plugin.getConfig().getBoolean("flash.random-roll", true)) a.flashRoll = java.util.concurrent.ThreadLocalRandom.current().nextDouble() * Math.PI * 2;
         send(p, a, 1, true);
     }
@@ -466,7 +472,8 @@ final class DisplayRig {
             AttachmentType.Loadout lo = a.gun.isShield() ? AttachmentType.Loadout.NONE : registry.loadout(heldStack);
             if (driveAnimator) animator().tick(p, a.gun, st, new ComposableWeaponAnimator.Inputs(a.aiming, p.isSneaking(), p.isSprinting(),
                 fc != null && fc.firedRecently(p, 10), a.clip != null && a.clip.startsWith("fire"), p.getPing(),
-                plugin.viewmodels() == null || plugin.viewmodels().of(p).bobbing, stance, lo.sway(), lo.aimTicks()));
+                plugin.viewmodels() == null || plugin.viewmodels().of(p).bobbing, stance, lo.sway(), lo.aimTicks(), a.clip != null && a.clip.startsWith("inspect")));
+            if (a.gun.isShield()) animator().composeShield(a.gun, st);   // 0.42: the shield's own layer: sway, no sprint / crouch posture
             if (!a.gun.isShield() && !a.mountStamp.equals(registry.mountStamp(heldStack))) refreshAttachments(p);   // mounted / unmounted elsewhere than the menu
             // 0.41: a shield's "aim" is its raise (Shields), and its lowered / lean pose comes in as an extra layer
             if (a.gun.isShield() && plugin.shields() != null) { a.extra = plugin.shields().shieldLayer(p); }
@@ -588,7 +595,7 @@ final class DisplayRig {
         // the animator's layers in front: sway, the shield stance, the camera lead and the sprint carry about the hand point (no crouch
         // layer since 0.38: Shift moves nothing), the view-bob counter about the camera
         ComposableWeaponAnimator.State st = animator().peek(p.getUniqueId());
-        if (st != null && animator().enabled()) hand = mul(fromJoml(animator().layer(st, new org.joml.Vector3f((float) pivot[0], (float) pivot[1], (float) pivot[2]), true)), hand);
+        if (st != null && animator().enabled()) hand = mul(fromJoml(animator().layer(st, new org.joml.Vector3f((float) pivot[0], (float) pivot[1], (float) pivot[2]), true, a.gun.isShield())), hand);
         List<Object> packets = new ArrayList<>();
         for (int i = 0; i < a.parts.size(); i++) {
             NmsDisplay.Part part = a.parts.get(i);
@@ -596,6 +603,11 @@ final class DisplayRig {
             float[] m = a.current[i];
             if (a.poses.partVariant[i] == 5 && !a.lampOn) m = null;   // the flashlight's beam: only while it is on
             if (a.flashHidden && (a.poses.partVariant[i] == 3 || a.poses.partVariant[i] == 4)) m = null;   // 0.40: a suppressed shot shows no flash
+            if (a.poses.partVariant[i] == 3 || a.poses.partVariant[i] == 4) {
+                // 0.42: the muzzle flash exists ONLY inside the first flash.window-ticks of a "fire" clip - never while idle, walking,
+                // running, inspecting, reloading or between shots - and then it hangs on the live barrel locator, in this same bundle
+                m = flashLive(a) ? anchorFlash(a, i, m) : null;
+            }
             double[][] tf;
             boolean shown = m != null;
             if (!shown) tf = a.lastShown[i] != null ? zeroScale(a.lastShown[i]) : hiddenTransform();
@@ -845,6 +857,95 @@ final class DisplayRig {
 
     /** Re-send every rig (after an aim-pose edit). */
     void refreshAll() { for (Player p : plugin.getServer().getOnlinePlayers()) refresh(p); }
+
+    // ------------------------------------------------------------------ the muzzle flash (0.42)
+
+    /** Is a muzzle flash allowed on screen now: only inside the first {@code flash.window-ticks} (default 2) ticks of a shot's fire clip. */
+    private boolean flashLive(Active a) {
+        if (a.clip == null || !a.clip.startsWith("fire")) return false;
+        int window = Math.max(1, plugin.getConfig().getInt("flash.window-ticks", 2));
+        return plugin.getServer().getCurrentTick() - a.startTick < window;
+    }
+
+    /** The barrel locator of the rig: the mounted BARREL attachment's own tip when it has one (withMount), else the model's. */
+    private Loc barrelLoc(Active a, boolean withMount) {
+        Loc loc = a.poses.locator(WeaponBallisticsOriginSolver.Role.BARREL);
+        if (withMount) for (Mount mt : a.mounts) if (mt.barrelQ != null && mt.slot == WeaponBallisticsOriginSolver.Role.MOUNT_BARREL) loc = new Loc(mt.model + " tip", WeaponBallisticsOriginSolver.Role.BARREL, mt.at.part(), mt.barrelQ, mt.barrelF);
+        return loc;
+    }
+
+    /** The live matrix (model px -> gun px) of a rig part: the pose on screen, else the rest pose, identity for a static (-1) locator. */
+    private double[][] partMatrix(Active a, int part) {
+        if (part < 0) return identity();
+        float[] m = a.current != null && part < a.current.length ? a.current[part] : null;
+        if (m == null && part < a.poses.rest.length) m = a.poses.rest[part];
+        return m == null ? identity() : new double[][]{{m[0], m[1], m[2], m[3]}, {m[4], m[5], m[6], m[7]}, {m[8], m[9], m[10], m[11]}, {0, 0, 0, 1}};
+    }
+
+    /**
+     * The flash part's matrix hung on the live barrel locator (the frame's own matrix when the model has no barrel locator, or
+     * null in, null out). At the first flash frame of a shot the flash's rotation and the offset of its pivot from the model's
+     * barrel locator are read in the barrel part's frame; from then on the flash is the barrel part's live rotation times that
+     * relation, with its pivot at the live locator (the mounted barrel's tip when there is one) plus the offset. The recoil, a
+     * sway layer, the sights blend all move the barrel's part - so the flash moves with it, in the same packet bundle, and
+     * can neither lag nor stay behind where the root bone is. The flash's own pop (its scale) is kept.
+     */
+    private float[] anchorFlash(Active a, int i, float[] frameM) {
+        if (frameM == null) return null;
+        Loc eff = barrelLoc(a, true), base = barrelLoc(a, false);
+        if (eff == null || base == null || a.flashRef == null) return frameM;
+        double[][] Me = partMatrix(a, eff.part()), Mb = partMatrix(a, base.part());
+        double[][] Lo = lin3(Me), Lf = lin3(toMatrix(frameM));
+        if (a.flashRef[i] == null) {
+            double[][] iLo = inv3(Lo);
+            if (iLo == null) return frameM;
+            double[] pv = a.poses.partPivot[i];
+            double[] pwf = apply(toMatrix(frameM), pv), ab = apply(Mb, base.q());
+            double[] d = mulV3(iLo, new double[]{pwf[0] - ab[0], pwf[1] - ab[1], pwf[2] - ab[2]});
+            double[][] ref = new double[4][];
+            double[][] rel = mul3(iLo, Lf);
+            ref[0] = rel[0]; ref[1] = rel[1]; ref[2] = rel[2]; ref[3] = d;
+            a.flashRef[i] = ref;
+            a.flashScale0[i] = Math.cbrt(Math.abs(det3(Lf)));
+        }
+        double[][] ref = a.flashRef[i];
+        double[][] rel = {ref[0], ref[1], ref[2]};
+        double s0 = a.flashScale0[i], s1 = Math.cbrt(Math.abs(det3(Lf)));
+        double pop = s0 > 1e-9 && s1 > 1e-9 ? s1 / s0 : 1.0;
+        double[][] L = mul3(Lo, rel);
+        for (int r = 0; r < 3; r++) for (int c = 0; c < 3; c++) L[r][c] *= pop;
+        double[] aeff = apply(Me, eff.q()), off = mulV3(Lo, ref[3]);
+        double[] pw = {aeff[0] + off[0], aeff[1] + off[1], aeff[2] + off[2]};
+        double[] pv = a.poses.partPivot[i];
+        double[] lp = mulV3(L, pv);
+        float[] out = {(float) L[0][0], (float) L[0][1], (float) L[0][2], (float) (pw[0] - lp[0]),
+                       (float) L[1][0], (float) L[1][1], (float) L[1][2], (float) (pw[1] - lp[1]),
+                       (float) L[2][0], (float) L[2][1], (float) L[2][2], (float) (pw[2] - lp[2])};
+        for (float f : out) if (!Float.isFinite(f)) return frameM;
+        return out;
+    }
+
+    private static double[][] toMatrix(float[] m) { return new double[][]{{m[0], m[1], m[2], m[3]}, {m[4], m[5], m[6], m[7]}, {m[8], m[9], m[10], m[11]}, {0, 0, 0, 1}}; }
+    static double[][] lin3(double[][] m) { return new double[][]{{m[0][0], m[0][1], m[0][2]}, {m[1][0], m[1][1], m[1][2]}, {m[2][0], m[2][1], m[2][2]}}; }
+    static double[][] mul3(double[][] a, double[][] b) {
+        double[][] r = new double[3][3];
+        for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) { double s = 0; for (int k = 0; k < 3; k++) s += a[i][k] * b[k][j]; r[i][j] = s; }
+        return r;
+    }
+    static double[] mulV3(double[][] a, double[] v) { return new double[]{a[0][0]*v[0]+a[0][1]*v[1]+a[0][2]*v[2], a[1][0]*v[0]+a[1][1]*v[1]+a[1][2]*v[2], a[2][0]*v[0]+a[2][1]*v[1]+a[2][2]*v[2]}; }
+    static double det3(double[][] m) {
+        return m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    }
+    /** The inverse of a 3x3, or null when it is (nearly) singular - a part scaled away to nothing has no frame to hang a flash on. */
+    static double[][] inv3(double[][] m) {
+        double d = det3(m);
+        if (Math.abs(d) < 1e-12) return null;
+        double[][] r = new double[3][3];
+        r[0][0] = (m[1][1] * m[2][2] - m[1][2] * m[2][1]) / d; r[0][1] = (m[0][2] * m[2][1] - m[0][1] * m[2][2]) / d; r[0][2] = (m[0][1] * m[1][2] - m[0][2] * m[1][1]) / d;
+        r[1][0] = (m[1][2] * m[2][0] - m[1][0] * m[2][2]) / d; r[1][1] = (m[0][0] * m[2][2] - m[0][2] * m[2][0]) / d; r[1][2] = (m[0][2] * m[1][0] - m[0][0] * m[1][2]) / d;
+        r[2][0] = (m[1][0] * m[2][1] - m[1][1] * m[2][0]) / d; r[2][1] = (m[0][1] * m[2][0] - m[0][0] * m[2][1]) / d; r[2][2] = (m[0][0] * m[1][1] - m[0][1] * m[1][0]) / d;
+        return r;
+    }
 
     /** The entity transformation that puts part i where the item renderer would draw it, in the display's own frame. */
     private double[][] transformFor(ModelPoses mp, int i, float[] m, double[][] hand, double[][] offC, double rs, double roll) {

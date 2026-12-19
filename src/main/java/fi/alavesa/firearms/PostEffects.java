@@ -44,6 +44,18 @@ final class PostEffects {
         } catch (Throwable t) { ok = false; problem = t.toString(); return false; }
     }
 
+    /** Remove some ids and add some others, then send the list ONCE (a fade step of two shaders at the same time). */
+    static boolean update(Player p, java.util.Collection<String> removeIds, java.util.Collection<String> addIds) {
+        if (!ok) return false;
+        try {
+            Object handle = NmsRecoil.getHandle(p);
+            for (String id : removeIds) remove.invoke(handle, parse.invoke(null, id));
+            for (String id : addIds) add.invoke(handle, parse.invoke(null, id));
+            send.invoke(handle);
+            return true;
+        } catch (Throwable t) { ok = false; problem = t.toString(); return false; }
+    }
+
     /** Swap one effect for another in a single update. */
     static boolean swap(Player p, String from, String to) {
         if (!ok) return false;

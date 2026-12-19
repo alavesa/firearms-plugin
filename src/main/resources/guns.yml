@@ -71,6 +71,8 @@
 #                 envelope reads a held button; config hold:) | rhythm (no envelope; two taps within config
 #                 hold.rhythm-window-ticks = held, keeps firing while taps keep coming) - EXPERIMENTAL. "barrier" = hold.
 #  shake          camera shake per shot in degrees: random yaw/pitch jitter over the recoil ticks that lands back on centre
+#  ads-shader     (0.42) a Shadertoy file from plugins/Firearms/shaders/ ("thermal_scope.glsl") run as a screen effect while aiming; a SIGHT
+#                 attachment's own ads-shader wins. flashlight-shader (kind: flashlight guns): the same while the light is on. See config.yml shaders:
 #  kind           (0.38) flashlight = this is a FLASHLIGHT: drawn and swayed like a gun from its own .bbmodel, left-click
 #                 switches the light, no shots / magazine. light: { level, range, smoothing-ticks, spill, post-effect ... }
 #                 overrides config.yml flashlight: for this one. A bone named `beam` / `light_cone` in the model is the beam

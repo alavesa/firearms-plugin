@@ -25,7 +25,7 @@ import java.util.UUID;
  * {@code hand(aimT)} is {@link DisplayRig}'s hip-to-aim chain, driven by the eased progress of this class
  * ({@link #aimT}); {@code part} comes from models/poses.bin and keeps playing (inspect, reload...) whatever the outer
  * layers do, which is why an inspect carries on while the gun glides onto the sights. The rotation layers are composed
- * in a fixed order - the sprint carry, the shield stance, the crouch cant (restored in 0.39), the camera lead, the locomotion sway (idle breathing +
+ * in a fixed order - the sprint carry, the shield stance, the crouch cant (restored in 0.39), the idle / sights / inspect offsets (0.42, /fa anim), the camera lead, the locomotion sway (idle breathing +
  * walk / run figure-8) - each as its own quaternion, so no layer ever cancels or overwrites another; translations add.
  * Rotations are blended with slerp, translations with lerp; weights move with a cubic ease-in-out over configurable tick
  * counts (config.yml {@code sway:} and per gun {@code sway:} in guns.yml).
@@ -57,19 +57,25 @@ final class ComposableWeaponAnimator {
         // 0.38: the stance layer (Shields: the gun pulled down behind a raised shield, out past its edge when leaning) -
         // {right, up, back (blocks), x, y, z (degrees)} already weighted by the caller, null = none
         double[] stance;
+        double inspectProgress;        // 0.42: inspect offset layer, linear in time (eased when read)
+        Inputs lastIn;                 // the inputs of the last tick(): the shield's own compose reads them
         // the composed layer
         final Vector3f offset = new Vector3f();
         final Quaternionf rotation = new Quaternionf();
+        // 0.42: the SHIELD's layer: locomotion sway + camera lead only. A shield never takes the sprint carry or the crouch cant.
+        final Vector3f shieldOffset = new Vector3f();
+        final Quaternionf shieldRotation = new Quaternionf();
         final Matrix4f stabiliser = new Matrix4f();
         double lastDist;
     }
 
     /** What the rest of the plugin knows about the player this tick. {@code locomotionSway} is the player's own switch
      *  (/viewmodel bobbing off = a client with View Bobbing off): false zeroes the walk / run sway, nothing else. */
-    record Inputs(boolean aiming, boolean sneaking, boolean sprinting, boolean firedRecently, boolean clipPlaying, int pingMs, boolean locomotionSway, double[] stance, double swayMult, int aimTicksAdd) {
-        Inputs(boolean aiming, boolean sneaking, boolean sprinting, boolean firedRecently, boolean clipPlaying, int pingMs) { this(aiming, sneaking, sprinting, firedRecently, clipPlaying, pingMs, true, null, 1, 0); }
-        Inputs(boolean aiming, boolean sneaking, boolean sprinting, boolean firedRecently, boolean clipPlaying, int pingMs, boolean locomotionSway) { this(aiming, sneaking, sprinting, firedRecently, clipPlaying, pingMs, locomotionSway, null, 1, 0); }
-        Inputs(boolean aiming, boolean sneaking, boolean sprinting, boolean firedRecently, boolean clipPlaying, int pingMs, boolean locomotionSway, double[] stance) { this(aiming, sneaking, sprinting, firedRecently, clipPlaying, pingMs, locomotionSway, stance, 1, 0); }
+    record Inputs(boolean aiming, boolean sneaking, boolean sprinting, boolean firedRecently, boolean clipPlaying, int pingMs, boolean locomotionSway, double[] stance, double swayMult, int aimTicksAdd, boolean inspecting) {
+        Inputs(boolean aiming, boolean sneaking, boolean sprinting, boolean firedRecently, boolean clipPlaying, int pingMs, boolean locomotionSway, double[] stance, double swayMult, int aimTicksAdd) { this(aiming, sneaking, sprinting, firedRecently, clipPlaying, pingMs, locomotionSway, stance, swayMult, aimTicksAdd, false); }
+        Inputs(boolean aiming, boolean sneaking, boolean sprinting, boolean firedRecently, boolean clipPlaying, int pingMs) { this(aiming, sneaking, sprinting, firedRecently, clipPlaying, pingMs, true, null, 1, 0, false); }
+        Inputs(boolean aiming, boolean sneaking, boolean sprinting, boolean firedRecently, boolean clipPlaying, int pingMs, boolean locomotionSway) { this(aiming, sneaking, sprinting, firedRecently, clipPlaying, pingMs, locomotionSway, null, 1, 0, false); }
+        Inputs(boolean aiming, boolean sneaking, boolean sprinting, boolean firedRecently, boolean clipPlaying, int pingMs, boolean locomotionSway, double[] stance) { this(aiming, sneaking, sprinting, firedRecently, clipPlaying, pingMs, locomotionSway, stance, 1, 0, false); }
     }
 
     private final FirearmsPlugin plugin;
@@ -99,6 +105,44 @@ final class ComposableWeaponAnimator {
         ConfigurationSection s = gun == null ? null : gun.sway();
         List<Double> l = s != null && s.contains(key) ? s.getDoubleList(key) : plugin == null ? null : plugin.getConfig().getDoubleList("sway." + key);
         return l != null && l.size() == 3 ? new double[]{l.get(0), l.get(1), l.get(2)} : def;
+    }
+
+    // ------------------------------------------------------------------ the editable stance states (0.42, /fa anim)
+
+    /** The stance states whose offset (right, up, back; blocks) and rotation (pitch, yaw, roll; degrees) are live-editable. */
+    static final List<String> STATES = List.of("IDLE", "CROUCH", "RUN", "ADS", "INSPECT_OFFSET");
+    /** Config key (under sway:) of a state, or null for an unknown name. */
+    static String keyOf(String state) {
+        if (state == null) return null;
+        return switch (state.toUpperCase(java.util.Locale.ROOT).replace('-', '_')) {
+            case "IDLE" -> "idle";
+            case "CROUCH" -> "cant";
+            case "RUN" -> "sprint";
+            case "ADS" -> "ads";
+            case "INSPECT_OFFSET", "INSPECT" -> "inspect";
+            default -> null;
+        };
+    }
+    /** Shipped defaults of a state key: {offset x, y, z, rotation x, y, z}. */
+    static double[] defaults(String key) {
+        return switch (key) {
+            case "cant" -> new double[]{-0.07, 0, 0, 0, 0, 40};
+            case "sprint" -> new double[]{0.08, -0.10, 0.12, 12, 28, 10};
+            default -> new double[6];
+        };
+    }
+    /** The offset a state has right now for this weapon (its own sway: section, else config.yml, else the shipped default). */
+    double[] stateOffset(GunType gun, String key) { return cfg3(gun, key + ".offset", java.util.Arrays.copyOfRange(defaults(key), 0, 3)); }
+    /** The rotation a state has right now. The crouch cant keeps reading its 0.39 {@code cant.degrees} as a roll when no rotation is set. */
+    double[] stateRotation(GunType gun, String key) {
+        double[] d = java.util.Arrays.copyOfRange(defaults(key), 3, 6);
+        if (key.equals("cant")) {
+            d[2] = cfg(gun, "cant.degrees", d[2]);
+            ConfigurationSection own = gun == null ? null : gun.sway();
+            // a gun's own cant.degrees (0.39 config) beats the global rotation; its own rotation beats both
+            if (own != null && own.contains("cant.degrees") && !own.contains("cant.rotation")) return d;
+        }
+        return cfg3(gun, key + ".rotation", d);
     }
 
     /** Ticks a hip <-> sights transition takes: guns.yml aim-transition-time-ms / aim-transition-ticks (also under sway:),
@@ -237,6 +281,8 @@ final class ComposableWeaponAnimator {
         st.cantProgress = step(st.cantProgress, in.sneaking && cfgBool(gun, "cant.enabled", true) ? 1 : 0, Math.max(1, (int) Math.round(cfg(gun, "cant.ticks", aimTicks(gun)))));
         st.aimProgress = step(st.aimProgress, in.aiming ? 1 : 0, Math.max(1, aimTicks(gun) + in.aimTicksAdd()));   // 0.38: attachments add / take ticks
         st.stance = in.stance();
+        st.lastIn = in;
+        st.inspectProgress = step(st.inspectProgress, in.inspecting() ? 1 : 0, Math.max(1, (int) Math.round(cfg(gun, "inspect.ticks", 6))));
         boolean carry = in.sprinting && !in.aiming && !in.firedRecently && !in.clipPlaying && cfgBool(gun, "sprint.enabled", true) && (in.stance() == null);
         st.sprintW += ((carry ? 1 : 0) - st.sprintW) * smoothing(cfg(gun, "sprint.ticks", 6) / 3.0);
 
@@ -299,23 +345,13 @@ final class ComposableWeaponAnimator {
         if (Math.abs(st.leadRoll) < 1e-4) st.leadRoll = 0;
     }
 
-    /** Blend the layers into one offset + rotation (about the hand point) and the stabiliser matrix. */
-    void compose(GunType gun, State st, Inputs in) {
-        Vector3f off = st.offset.zero();
-        Quaternionf rot = st.rotation.identity();
-        if (!enabled()) { st.stabiliser.identity(); return; }
-        double aimT = aimT(st), cantE = cantT(st);
-        // 0.39: on the sights there is NO sway of any kind, not configurable: every sway layer (breathing, walk / run, camera
-        // lead, sprint carry) is weighted by (1 - aimT) and is exactly zero at aimT = 1. Reload / inspect clips still play.
-        double ads = 1 - aimT;
-        double swayScale = ads * Math.max(0, in.swayMult()) * (1 - cantE * (1 - cfg(gun, "cant.sway-multiplier", 0.6)));   // 0.38: a grip / stock steadies the sway
+    /** Idle breathing + walk / run figure-8 into `off` / `q` (shared by the gun's and the shield's layer). */
+    private void locomotion(GunType gun, State st, Inputs in, double swayScale, Vector3f off, Quaternionf qLoco) {
         double loco = Math.min(1, st.walkW + st.runW);
         // a player whose client has View Bobbing off (they told us: /viewmodel bobbing off) gets no locomotion sway at all
         double locoOn = in.locomotionSway() ? 1.0 : 0.0;
-
-        // --- locomotion layer: idle breathing (slow pitch / vertical drift, fading out as the player starts to move) +
+        // idle breathing (slow pitch / vertical drift, fading out as the player starts to move) +
         // walking / running (a figure-8: x = A cos t, y = B sin 2t, roll on the lateral and pitch on the vertical beat)
-        Quaternionf qLoco = new Quaternionf();
         double idleA = (1 - loco) * swayScale * cfg(gun, "idle.scale", 1.0);
         if (idleA > 1e-4) {
             double[] ia = cfg3(gun, "idle.amplitude", new double[]{0.0015, 0.004, 0.0});
@@ -331,34 +367,69 @@ final class ComposableWeaponAnimator {
             qLoco.rotateZ((float) Math.toRadians((cfg(gun, "walk.roll", 1.2) * wA + cfg(gun, "run.roll", 2.5) * rA) * s1));
             qLoco.rotateX((float) Math.toRadians((cfg(gun, "walk.pitch", 0.8) * wA + cfg(gun, "run.pitch", 1.6) * rA) * s2));
         }
-        // --- camera lead layer: zero when the mouse is still; horizontal only on the sights
-        Quaternionf qLead = ads <= 1e-6 ? new Quaternionf() : leadQuaternion(st.leadYaw * ads, st.leadPitch * ads, st.leadRoll * ads, cfg(gun, "camera-lead.yaw-sign", 1), cfg(gun, "camera-lead.pitch-sign", 1));
+    }
+
+    private Quaternionf leadLayer(GunType gun, State st, double ads) {
+        return ads <= 1e-6 ? new Quaternionf() : leadQuaternion(st.leadYaw * ads, st.leadPitch * ads, st.leadRoll * ads, cfg(gun, "camera-lead.yaw-sign", 1), cfg(gun, "camera-lead.pitch-sign", 1));
+    }
+
+    private static void addScaled(Vector3f off, double[] v, double w) { off.add((float) (v[0] * w), (float) (v[1] * w), (float) (v[2] * w)); }
+    private static Quaternionf scaledEuler(double[] deg, double w) { return quatXYZ(new double[]{deg[0] * w, deg[1] * w, deg[2] * w}); }
+
+    /** Blend the layers into one offset + rotation (about the hand point) and the stabiliser matrix. */
+    void compose(GunType gun, State st, Inputs in) {
+        Vector3f off = st.offset.zero();
+        Quaternionf rot = st.rotation.identity();
+        if (!enabled()) { st.stabiliser.identity(); return; }
+        double aimT = aimT(st), cantE = cantT(st);
+        // 0.39: on the sights there is NO sway of any kind, not configurable: every sway layer (breathing, walk / run, camera
+        // lead, sprint carry) is weighted by (1 - aimT) and is exactly zero at aimT = 1. Reload / inspect clips still play.
+        double ads = 1 - aimT;
+        double swayScale = ads * Math.max(0, in.swayMult()) * (1 - cantE * (1 - cfg(gun, "cant.sway-multiplier", 0.6)));   // 0.38: a grip / stock steadies the sway
+        Quaternionf qLoco = new Quaternionf();
+        locomotion(gun, st, in, swayScale, off, qLoco);
+        Quaternionf qLead = leadLayer(gun, st, ads);   // zero when the mouse is still; horizontal only on the sights
         // --- stance layer (0.38): the shield stance - the gun down behind a raised shield, out past its edge on a lean.
-        // (The 0.35-0.37 crouch cant lived here; it is gone: Shift moves nothing.)
         Quaternionf qStance = new Quaternionf();
         if (st.stance != null) {
             off.add((float) st.stance[0], (float) st.stance[1], (float) st.stance[2]);
             qStance.set(quatXYZ(new double[]{st.stance[3], st.stance[4], st.stance[5]}));
         }
-        // --- crouch layer (0.39): the tactical side cant, a roll about the view axis at the hand point plus a shift inward.
-        // The vertical offset defaults to 0 and is faded out by aiming; the eye-height glide of a crouch is the rig's job.
+        // --- CROUCH (0.39 / 0.42): the tactical side cant. cant.offset + cant.rotation (pitch, yaw, roll; falls back to a roll of
+        // cant.degrees), weighted by the eased crouch progress and faded out by aiming. Shields never get this layer.
         Quaternionf qCant = new Quaternionf();
         if (cantE > 1e-4) {
-            double[] co = cfg3(gun, "cant.offset", new double[]{-0.07, 0.0, 0.0});
-            off.add((float) (co[0] * cantE), (float) (co[1] * cantE), (float) (co[2] * cantE));
-            qCant.rotateZ((float) Math.toRadians(cfg(gun, "cant.degrees", 40) * cantE));
+            addScaled(off, stateOffset(gun, "cant"), cantE);
+            qCant.set(scaledEuler(stateRotation(gun, "cant"), cantE));
         }
-        // --- stance layer: the sprint carry, the gun pulled in and turned across the chest / muzzle up (per gun), eased
+        // --- RUN: the sprint carry, the gun pulled in and turned across the chest / muzzle up (per gun), eased
         Quaternionf qSprint = new Quaternionf();
         double sE = ease(st.sprintW) * ads;
         if (sE > 1e-4) {
-            double[] so = cfg3(gun, "sprint.offset", new double[]{0.08, -0.10, 0.12}), sr = cfg3(gun, "sprint.rotation", new double[]{12, 28, 10});
-            off.add((float) (so[0] * sE), (float) (so[1] * sE), (float) (so[2] * sE));
-            qSprint.slerp(quatXYZ(sr), (float) sE);
+            addScaled(off, stateOffset(gun, "sprint"), sE);
+            qSprint.slerp(quatXYZ(stateRotation(gun, "sprint")), (float) sE);
         }
-        // the fixed composition order: sprint carry * shield stance * camera lead * locomotion (the hip <-> aim chain and the
-        // clip pose follow in DisplayRig) - independent layers, multiplied, never one instead of another
-        rot.mul(qSprint).mul(qStance).mul(qCant).mul(qLead).mul(qLoco);
+        // --- IDLE (0.42): a static hip-pose adjustment, faded out as the gun goes onto the sights
+        Quaternionf qIdle = new Quaternionf();
+        if (ads > 1e-4) {
+            addScaled(off, stateOffset(gun, "idle"), ads);
+            qIdle.set(scaledEuler(stateRotation(gun, "idle"), ads));
+        }
+        // --- ADS (0.42): an extra adjustment on top of the aim-pose, weighted by the sights progress
+        Quaternionf qAds = new Quaternionf();
+        if (aimT > 1e-4) {
+            addScaled(off, stateOffset(gun, "ads"), aimT);
+            qAds.set(scaledEuler(stateRotation(gun, "ads"), aimT));
+        }
+        // --- INSPECT_OFFSET (0.42): held while an inspect clip plays, so the gun can be tilted into view for it
+        Quaternionf qInspect = new Quaternionf();
+        double iE = ease(st.inspectProgress);
+        if (iE > 1e-4) {
+            addScaled(off, stateOffset(gun, "inspect"), iE);
+            qInspect.set(scaledEuler(stateRotation(gun, "inspect"), iE));
+        }
+        // the fixed composition order - independent layers, multiplied, never one instead of another
+        rot.mul(qSprint).mul(qStance).mul(qCant).mul(qIdle).mul(qAds).mul(qInspect).mul(qLead).mul(qLoco);
         // the counter view-bob. Since 0.36 the pack's item shader removes the client's bobbing from the rig exactly, on the
         // client, every frame (sway.stabilizer.mode: shader) - the server-side estimate (mode: server, the 0.35 way, a ping
         // behind) remains for a server that ships the pack without the core shader.
@@ -369,14 +440,38 @@ final class ComposableWeaponAnimator {
         } else st.stabiliser.identity();
     }
 
+    /**
+     * 0.42: the layer of a SHIELD rig. The shield keeps the walking / running sway (breathing, the figure-8, the camera lead -
+     * all of them) but takes no posture at all: no sprint carry (the sideways pull-in), no crouch cant (the side roll), and
+     * none of the gun's static state offsets. Only the shield's own {@code idle.offset / idle.rotation} (if set) applies.
+     */
+    void composeShield(GunType shield, State st) {
+        Vector3f off = st.shieldOffset.zero();
+        Quaternionf rot = st.shieldRotation.identity();
+        Inputs in = st.lastIn;
+        if (in == null || !enabled()) return;
+        double ads = 1 - aimT(st);
+        Quaternionf qLoco = new Quaternionf();
+        locomotion(shield, st, in, ads * Math.max(0, in.swayMult()), off, qLoco);   // no cant sway-multiplier: nothing is canted
+        Quaternionf qIdle = new Quaternionf();
+        if (ads > 1e-4) {
+            addScaled(off, stateOffset(shield, "idle"), ads);
+            qIdle.set(scaledEuler(stateRotation(shield, "idle"), ads));
+        }
+        rot.mul(qIdle).mul(leadLayer(shield, st, ads)).mul(qLoco);
+    }
+
     // ------------------------------------------------------------------ outputs
 
     /** The composed layer in view space (+X right, +Y up, +Z toward the camera): rotation and offset about `pivot`, with
      *  the view-bob counter in front when `withStabiliser`. Identity for a player without state. */
-    Matrix4f layer(State st, Vector3f pivot, boolean withStabiliser) {
+    Matrix4f layer(State st, Vector3f pivot, boolean withStabiliser) { return layer(st, pivot, withStabiliser, false); }
+    /** {@code shield}: the shield's own layer (sway + lead only, no sprint / crouch posture). */
+    Matrix4f layer(State st, Vector3f pivot, boolean withStabiliser, boolean shield) {
         Matrix4f m = new Matrix4f();
         if (st == null) return m;
-        m.translate(pivot.x + st.offset.x, pivot.y + st.offset.y, pivot.z + st.offset.z).rotate(st.rotation).translate(-pivot.x, -pivot.y, -pivot.z);
+        Vector3f o = shield ? st.shieldOffset : st.offset;
+        m.translate(pivot.x + o.x, pivot.y + o.y, pivot.z + o.z).rotate(shield ? st.shieldRotation : st.rotation).translate(-pivot.x, -pivot.y, -pivot.z);
         return withStabiliser ? new Matrix4f(st.stabiliser).mul(m) : m;
     }
 
@@ -394,6 +489,7 @@ final class ComposableWeaponAnimator {
 
     /** Is every layer at rest (nothing worth a send)? */
     boolean resting(State st) {
-        return st.offset.lengthSquared() < 1e-10 && Math.abs(st.rotation.w) > 0.9999999 && st.stabiliser.equals(new Matrix4f(), 1e-7f);
+        return st.offset.lengthSquared() < 1e-10 && Math.abs(st.rotation.w) > 0.9999999
+            && st.shieldOffset.lengthSquared() < 1e-10 && Math.abs(st.shieldRotation.w) > 0.9999999 && st.stabiliser.equals(new Matrix4f(), 1e-7f);
     }
 }

@@ -73,6 +73,11 @@ public final class FirearmsCommand implements CommandExecutor, TabCompleter {
                 buildPack(sender, args[0].equalsIgnoreCase("check"));
                 return true;
             }
+            case "blood" -> {   // 0.42: /firearms blood splash [x y z dx dy dz [volume]] | info | clear
+                if (!sender.hasPermission("firearms.admin")) return deny(sender);
+                return blood(sender, args);
+            }
+            case "anim", "animation" -> { return new WeaponAnimCommand(plugin).run(sender, args); }   // 0.42: live stance offsets / rotations
             case "pose", "offset", "position" -> {
                 if (!sender.hasPermission("firearms.admin")) return deny(sender);
                 return pose(sender, args);
@@ -102,7 +107,7 @@ public final class FirearmsCommand implements CommandExecutor, TabCompleter {
                     if (c != null) sender.sendMessage(line(dir, c, "casing of " + g.id() + (c.equals(g.model() + "_casing") ? " (auto-detected)" : " - or add " + g.model() + "_casing.bbmodel")));
                 }
                 sender.sendMessage(line(dir, plugin.getConfig().getString("craters.model", "crater"), "crater (or crater.png)"));
-                sender.sendMessage(Component.text("  blood: 32 connected puddle tiles are generated (blood/splat_0..15, blood/pool_0..15); your own: models/blood/<splat|pool>_<mask>.png", NamedTextColor.GRAY));
+                sender.sendMessage(Component.text("  blood: single-entity decals - 4 floor puddle stages + 7 wall streak stages per style are generated (blood/floor_1..4, blood/wall_1..7); your own: models/blood/<style>/<floor|wall>_<stage>.png", NamedTextColor.GRAY));
                 return true;
             }
             case "bobbing", "sway" -> {   // /firearms bobbing on|off - the player's own View Bobbing switch (no walk/run sway when off)
@@ -206,6 +211,7 @@ if (plugin.rig().showing(pl)) sender.sendMessage(Component.text("   locators (0.
                 plugin.reloadConfig();
                 plugin.registry.load(); plugin.rig.load();
                 plugin.ballistics.load();
+                plugin.rescanShaders(false);
                 sender.sendMessage(Component.text("Firearms reloaded.", NamedTextColor.GREEN));
                 return true;
             }
@@ -384,6 +390,33 @@ if (plugin.rig().showing(pl)) sender.sendMessage(Component.text("   locators (0.
             .append(Component.text("  - " + what, NamedTextColor.GRAY));
     }
 
+    /** /firearms blood splash [x y z dx dy dz [volume]]  (a player with no numbers: along their crosshair) | info | clear. */
+    private boolean blood(CommandSender sender, String[] args) {
+        var b = plugin.blood();
+        if (b == null) return true;
+        String verb = args.length > 1 ? args[1].toLowerCase() : "info";
+        switch (verb) {
+            case "clear" -> { int n = b.decalCount(); b.clearDecals(); sender.sendMessage(Component.text("Blood: removed " + n + " decal(s) and the pooled displays.", NamedTextColor.GREEN)); }
+            case "splash" -> {
+                org.bukkit.World w = sender instanceof Player p ? p.getWorld() : Bukkit.getWorlds().get(0);
+                org.bukkit.Location from; org.bukkit.util.Vector dir; double vol = 1.0;
+                try {
+                    if (args.length >= 8) {
+                        from = new org.bukkit.Location(w, Double.parseDouble(args[2]), Double.parseDouble(args[3]), Double.parseDouble(args[4]));
+                        dir = new org.bukkit.util.Vector(Double.parseDouble(args[5]), Double.parseDouble(args[6]), Double.parseDouble(args[7]));
+                        if (args.length >= 9) vol = Double.parseDouble(args[8]);
+                    } else if (sender instanceof Player p) { from = p.getEyeLocation(); dir = from.getDirection(); if (args.length >= 3) vol = Double.parseDouble(args[2]); }
+                    else { sender.sendMessage(Component.text("/firearms blood splash <x y z> <dx dy dz> [volume]", NamedTextColor.YELLOW)); return true; }
+                } catch (NumberFormatException ex) { sender.sendMessage(Component.text("Numbers please: " + ex.getMessage(), NamedTextColor.RED)); return true; }
+                if (dir.lengthSquared() < 1e-9) return true;
+                boolean hit = b.splash(w, from, dir.normalize(), 12, vol);
+                sender.sendMessage(Component.text(hit ? "Blood: a decal was made or fed (" + b.decalCount() + " alive)." : "Blood: nothing in reach of the ray (12 blocks).", hit ? NamedTextColor.GREEN : NamedTextColor.YELLOW));
+            }
+            default -> sender.sendMessage(Component.text("Blood decals: " + b.decalCount() + " alive (cap " + plugin.getConfig().getInt("max-active-blood-decals", 200) + "), " + b.pooledCount() + " pooled displays, lifetime " + plugin.getConfig().getDouble("blood-lifetime-seconds", 300) + " s.   /firearms blood splash [x y z dx dy dz [volume]] | clear", NamedTextColor.GOLD));
+        }
+        return true;
+    }
+
     private boolean deny(CommandSender s) { s.sendMessage(Component.text("No permission.", NamedTextColor.RED)); return true; }
 
     private boolean usage(CommandSender s) {
@@ -394,7 +427,8 @@ if (plugin.rig().showing(pl)) sender.sendMessage(Component.text("   locators (0.
 
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
-        if (args.length == 1) return filter(Stream.of("list", "give", "attachments", "light", "pose", "shieldpose", "models", "pack", "check", "host", "clips", "reload", "version", "bobbing", "hold", "rig", "mode"), args[0]);
+        if (args.length == 1) return filter(Stream.of("list", "give", "attachments", "light", "pose", "shieldpose", "models", "pack", "check", "host", "clips", "reload", "version", "bobbing", "hold", "rig", "mode", "anim", "blood"), args[0]);
+        if (args[0].equalsIgnoreCase("anim") || args[0].equalsIgnoreCase("animation")) return new WeaponAnimCommand(plugin).tab(sender, args);
         if (args[0].equalsIgnoreCase("shieldpose") || args[0].equalsIgnoreCase("shield")) {
             if (args.length == 2) return filter(plugin.registry.shieldIds().stream(), args[1]);
             if (args.length == 3) return filter(Stream.of("lowered", "raised", "lean", "gun-raised", "gun-lean"), args[2]);

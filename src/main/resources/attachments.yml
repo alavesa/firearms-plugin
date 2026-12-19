@@ -16,6 +16,8 @@
 #  caliber   (ammo_conversion) mag: <mag ids> (the magazines the gun takes with the kit on; loose rounds for pump guns: ammo: <id>);
 #            deltas damage / velocity / fire-rate / recoil / h-recoil / spread / volume; subsonic: true (quieter again when suppressed);
 #            sound-suffix. The ROUND's armour penetration is its mags.yml ammo `ap`.
+#  ads-shader / flashlight-shader   (0.42) a Shadertoy file from plugins/Firearms/shaders/ run as a screen effect: ads-shader on a SIGHT while the
+#            player aims through it (wins over the gun's own), flashlight-shader on a SIDE light while it is on. See config.yml shaders:
 #  stats     ... also  radius: <blocks> (shot heard at most this far), sound: <id> (exactly this shot sound), damage, velocity, fire-rate
 #  fits      gun ids, or ["*"] for every gun with that mount
 #  stats     multiplicative deltas (-0.25 = 25 % less): recoil, h-recoil, spread, sway, volume; weight (kg ADDED to the gun's

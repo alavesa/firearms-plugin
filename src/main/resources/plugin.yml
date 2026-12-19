@@ -13,6 +13,7 @@ commands:
       /firearms give <gun|mag|ammo|vest|helmet|shield|grenade id> [amount] [player]
       /firearms attachments
       /firearms shieldpose <shield> lowered|raised|lean|gun-raised|gun-lean offset|rotate|scale|reset ...
+      /firearms anim offset|rotate|info|reset <weapon|default> <state> ...
       /firearms pack
       /firearms rig
       /firearms aimpose <gun> <right> <up> <forward> | reset

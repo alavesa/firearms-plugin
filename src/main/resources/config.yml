@@ -97,37 +97,49 @@ damage:
                           # still go through the normal damage so the kill is credited). true = vanilla hurt effect.
 # Splatters and craters are item displays lit by the block they lie on (no fixed brightness since 0.27, so they are
 # dark in the dark like everything else).
-# ---- Blood: connected puddle tiles (ModularBloodPuddleManager, 0.35) ----
-# Every tile covers one block FACE, flush on the face's real collision surface (slab tops, snow layers, carpets, stair
-# steps, trapdoors, walls, ceilings). Blood adds volume to a tile; past a full tile the surplus runs into a neighbouring
-# face (down a wall, along the shot on a floor) and the tiles join up with connected textures: 1x1 is a round splatter,
-# 2x1 / 2x2 / 3x2 ... one seamless pool. 32 tile textures are generated (blood/splat_<0-15>, blood/pool_<0-15>, the
-# number = which of the 4 neighbours exist: 1 up/north, 2 right/east, 4 down/south, 8 left/west); drop your own
-# models/blood/<splat|pool>_<mask>.png to replace any of them. Breaking or covering a block removes its tiles.
+# ---- Blood: lightweight single-entity decals (LightweightBloodDecalManager, 0.42) ----
+# Every puddle and every wall streak is ONE display entity (pooled and recycled). A floor puddle lies flush on the real
+# collision surface (full blocks, slabs, stairs, snow layers: surface-offset above it), is turned along the bullet's
+# horizontal exit vector and grows over 15-40 ticks with its anchor sliding forward along that vector. It never stretches a
+# texture: four generated stage models (blood/floor_1..4, 16 / 32 / 48 / 64 px at 64 px per block) are swapped as it grows.
+# More hits near a puddle feed IT (volume, size, stage) instead of stacking another. A bullet that exits into a wall leaves
+# an impact blob whose streak droops down the wall over 40-120 ticks (blood/wall_1..7); when it touches the floor a
+# secondary puddle forms at the foot of the wall. Breaking or covering the block removes its decals.
+blood-lifetime-seconds: 300      # how long a decal stays after the last blood fed it; it dries to the "dried" textures at blood.dry-at of that
+max-active-blood-decals: 200     # the entity cap: past it the OLDEST decal shrinks away and its display is recycled for the new one
 blood:
   enabled: true
-  # Texture sets ("styles"), 32 tiles each, picked per wound by weight: default (the 0.35 look), fresh (bright, wet,
-  # glossy, spattery) and dried (brown-red, matte, flaking) are generated; your own go to models/blood/<style>/*.png.
-  # /firearms pack writes every generated tile to models/blood/<style>/ once (export-templates) so you can edit them in
-  # place; models/blood/README.txt explains the files. Tiles of different styles do not blend; they overlap at the rims.
+  # Texture sets ("styles"), picked per wound by weight: default, fresh (bright, wet, glossy, spattery) and dried (brown-red,
+  # matte, flaking; every decal also turns into this set as it ages) are generated; your own go to models/blood/<style>/
+  # floor_<1-4>.png and wall_<1-7>.png. /firearms pack writes every generated texture there once (export-templates) so you
+  # can edit them in place; models/blood/README.txt explains the files.
   styles: [default, fresh, dried]
   style-weights: { default: 1.0, fresh: 1.0, dried: 0.6 }
   export-templates: true
-  range: 4.0             # how far behind the victim a wall can be for the spurt along the bullet
-  seconds: 90            # how long a tile stays; it dries to the thin stain at dry-at of that, then goes
-  dry-at: 0.7
-  per-hit: 0.45          # volume one bullet adds to the tile it hits (1.0 = a full tile, then it spills)
-  pool-threshold: 0.6    # volume from which a tile shows the dense pool texture instead of the thin splat
-  extra: 2               # extra spurts around the victim per hit (the floor under them + a random direction)
-  spill-depth: 3         # how many tiles a surplus may run on from the one it fell on
-  connect-step: 0.5      # tiles whose surfaces differ by more than this (blocks) are not joined (a step, not a slab edge)
-  max-cells: 600         # oldest tiles go first
-  surface-offset: 0.002  # blocks above the face the tile floats (z-fighting margin)
-  tile-scale: 1.0
+  range: 4.0             # how far behind the victim a wall / floor can be for the spurt along the bullet
+  floor-range: 3.0       # how far below the victim the pool under them is looked for
+  dry-at: 0.7            # share of blood-lifetime-seconds after which a decal shows the dried textures
+  per-hit: 0.5           # volume one bullet adds (a puddle is full at max-volume)
+  max-volume: 3.0
+  min-size: 0.22         # blocks across: a puddle of almost nothing / the largest (stage 4 is exactly 1.0; bigger stretches it)
+  max-size: 1.0
+  exit-shift: 0.2        # the anchor slides forward along the exit vector by this share of the puddle's size
+  merge-radius: 0.45     # a hit this close (plus a third of the puddle's size) to a puddle feeds it instead of making a new one
+  grow-ticks-min: 15     # a puddle takes this many ticks (random between the two) to reach its new size
+  grow-ticks-max: 40
+  drip-ticks-min: 40     # a wall streak droops over this many ticks (random between the two)
+  drip-ticks-max: 120
+  drip-min: 0.5          # the streak's length in blocks (random between the two, longer with more blood), cut at the floor
+  drip-max: 1.4
+  drip-floor-range: 6.0  # how far down the wall the floor is looked for
+  drip-pool-volume: 0.45 # the secondary puddle at the foot of the wall
+  extra: 2               # extra spurts around the victim per hit (random directions)
+  edge-fit: true         # a puddle shrinks until its rim lies on the same surface level all round (no hanging over a ledge)
+  surface-offset: 0.002  # blocks above the surface the decal floats (z-fighting margin)
+  pool-size: 24          # idle displays kept for reuse
+  fade-ticks: 12         # a removed decal shrinks away over this long
+  # (the 0.35 tile keys seconds, max-cells, pool-threshold, spill-depth, connect-step, tile-scale, footprint-fit are gone)
   view-range: 1.0
-  footprint-fit: true    # 0.37: a tile is scaled and shifted onto the collision footprint it lies on (a fence post's 4 px top
-                         # gets a 4 px tile, a trapdoor edge a strip) and never hangs over open air; such a tile is a lone
-                         # splatter that does not join its neighbours. false = full tiles everywhere (0.35 look)
 
 # Hit zones: multiplier by where the bullet lands on the hitbox (height fraction; 0.38: arms by the sideways offset from
 # the body's centre line). A vest covers the body zone only, a bulletproof helmet the head; arms and legs are bare.
@@ -307,10 +319,34 @@ flash:
   brightness: 0.65       # 0.1 - 1.0: texture opacity and light level of the flash
   fullbright: true       # 0.37: the flash part of the rig is drawn at light 15 whatever the room's light
   random-roll: true      # 0.37: every shot turns the flash by a random angle about the barrel
+  window-ticks: 2        # 0.42: the flash part exists only in the first this-many ticks of a fire clip (never idle / walking / reloading / inspecting)
+                         # and hangs on the live barrel locator (the mounted barrel attachment's tip) in the same packet bundle as the gun
   light: true
   level: 15
   ticks: 2
   range: 32
+
+# ---- Shadertoy screen shaders (0.42) ----
+# Drop Shadertoy "Image" shaders (void mainImage(out vec4 fragColor, in vec2 fragCoord)) as .glsl / .fsh into
+# plugins/Firearms/shaders/ (ads/ and flashlight/ are the usual sub-folders; four samples are written on the first start).
+# /firearms pack translates each into a 26.3 post shader (#version 330) + `levels` post effects firearms:st_<id>_1..N:
+#   iResolution = vec3(OutSize, 1)   iTime = GameTime * 1200   iChannel0 = the rendered frame   fragCoord = texCoord * OutSize
+#   iMouse = screen centre, iFrame / iDate / iTimeDelta fixed or derived; `Intensity` (alias iStrength) is the fade 0..1;
+#   uniform float|int|vec2|vec3|vec4 x;  become effect values (default 0, or  // @uniform x = 0.5 ). Unsupported (warned about line
+#   by line in the pack report): iChannel1-3, Buffer A-D, #version / #extension lines, a user main().
+# Per weapon:   guns.yml            ads-shader: "thermal_scope.glsl"          (runs while aiming down the sights)
+#               attachments.yml     ads-shader: "..."  on a SIGHT (wins over the gun's), flashlight-shader: "..." on a SIDE light
+#               guns.yml            flashlight-shader: "..."  on a kind: flashlight gun
+# The shader fades in over the aim progress and is removed in the same tick the player leaves the sights or swaps the weapon.
+shaders:
+  enabled: true
+  levels: 6                  # intensity steps per shader (post effects st_<id>_1..N): more = a smoother fade, more pack files
+  ads-fade-in-ticks: 3       # the cap on how fast the sights shader fades in (the aim progress itself is eased as well)
+  ads-fade-out-ticks: 2
+  flashlight-fade-in-ticks: 4
+  flashlight-fade-out-ticks: 4
+  glslang: ""                # path of a glslang binary: /firearms pack then compiles every translated shader and skips one that fails
+                             # (empty = the GLSLANG env variable or glslang / glslangValidator on the PATH, else not compiled here)
 
 # ---- Shields (0.38, shields.yml) ----
 # A shield in the OFF hand next to a gun (or alone in a hand). Right-click raises / lowers it (raise: toggle; hold = like
@@ -551,8 +587,10 @@ sway:
   blend-ticks: 3               # time constant of the walk/run weights (how fast sway builds up and dies down)
   interpolation-ticks: 1       # client blend per sway update (1 = follows every tick; 2 = softer, half a tick behind)
   min-step: 0.0004             # a sway step smaller than this (blocks) is not sent (idle breathing is sent every 2nd tick)
-  idle:                        # breathing while standing still
+  idle:                        # breathing while standing still (+ a static hip adjustment: offset / rotation, 0.42)
     scale: 1.0
+    offset: [0.0, 0.0, 0.0]
+    rotation: [0.0, 0.0, 0.0]
     period-ticks: 64
     amplitude: [0.0015, 0.004, 0.0]
     pitch: 0.35
@@ -575,9 +613,21 @@ sway:
     ticks: 6
     offset: [0.08, -0.10, 0.12]
     rotation: [12, 28, 10]
+  # 0.42: every posture state has an editable offset (x right, y up, z back; blocks) and rotation (pitch, yaw, roll; degrees),
+  # live in game: /fa anim offset|rotate|info|reset <weapon|default> <IDLE|CROUCH|RUN|ADS|INSPECT_OFFSET> ...  (CROUCH = cant,
+  # RUN = sprint, ADS = ads, INSPECT_OFFSET = inspect; idle.offset / idle.rotation is a static hip adjustment). Shields keep the
+  # walk / run sway and the camera lead but take no sprint carry and no crouch cant at all.
+  ads:                         # added on top of the aim-pose while on the sights (weighted by the aim progress)
+    offset: [0.0, 0.0, 0.0]
+    rotation: [0.0, 0.0, 0.0]
+  inspect:                     # added while an inspect clip plays
+    ticks: 6
+    offset: [0.0, 0.0, 0.0]
+    rotation: [0.0, 0.0, 0.0]
   cant:                        # 0.39: the crouch cant is back - a ROLL about the view axis (+ a sideways shift), nothing vertical:
     enabled: true              # the gun's height on the screen is the rig's glide, never this layer
-    degrees: 40                # 35-45 reads as a tactical side cant
+    degrees: 40                # 35-45 reads as a tactical side cant (a roll; ignored when rotation: below is set)
+    # rotation: [0.0, 0.0, 40.0]   # 0.42: pitch, yaw, roll in degrees - the CROUCH state of /fa anim rotate (written by it; beats degrees)
     ticks: 5
     offset: [-0.07, 0.0, 0.0]  # right, up, back (blocks); up stays 0 so Shift cannot lift or sink the gun
     sway-multiplier: 0.6       # the walk / breathing sway that remains while canted (it is 0 on the sights)

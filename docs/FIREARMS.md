@@ -79,6 +79,41 @@ the gun glides onto the sights. A reload started while aiming keeps the aim (the
 sight); a reload started from the hip cannot be aimed through until it is done. On the sights the gun is dead still
 (0.36, `sway.aim-multiplier` 0): no breathing, no walk or run sway; reload and inspect still play.
 
+## 0.42: shields without posture, live stance editing, single-entity blood, Shadertoy shaders, the flash on the barrel
+
+**Shields keep the sway, lose the posture.** The animator now composes TWO layers per player: the gun's (idle / sprint carry /
+crouch cant / stance / sights / inspect offsets, camera lead, walk / run sway) and the shield's (camera lead and the same
+walk / run / breathing sway only). A shield never takes the sprint carry (the sideways pull-in while running) or the crouch cant
+(the side roll), whatever the gun in the other hand does. Guns keep both.
+
+**`/fa anim` - every stance state editable live.** `IDLE` (a static hip adjustment, `sway.idle.offset / rotation`), `CROUCH`
+(`sway.cant.offset / rotation`; no rotation key = the 0.39 roll of `cant.degrees`), `RUN` (`sway.sprint.*`), `ADS` (`sway.ads.*`, added on
+top of the aim-pose while on the sights) and `INSPECT_OFFSET` (`sway.inspect.*`, held while an inspect clip plays). Offsets are
+blocks (right, up, back), rotations degrees (pitch, yaw, roll). `/fa anim offset|rotate <weapon|default> <state> ...` writes the
+value (a gun: guns.yml `guns.<id>.sway.<key>`, a shield: shields.yml, `default`: config.yml `sway.<key>`) and re-sends every rig
+at once; `info` prints the effective values and their source; `reset` removes the weapon's own value. A shield only accepts `IDLE`.
+
+**Single-entity blood**: see "Hits, blood, vests, grenades".
+
+**Shadertoy shaders.** Drop Shadertoy Image shaders into `plugins/Firearms/shaders/` (`ads/`, `flashlight/`; four samples are written
+on the first start) and `/firearms pack` translates each (`ShadertoyToMinecraftTranslator`) into a `#version 330` post shader plus
+`shaders.levels` post effects `firearms:st_<id>_1..N`. Mapping: `iResolution` = vec3(OutSize, 1), `iTime` = GameTime * 1200,
+`iChannel0` = the rendered frame, `fragCoord` = texCoord * OutSize (also `gl_FragCoord`), `iMouse` = the screen centre; `texture(iChannel0, uv)`
+clamps its uv; `Intensity` (alias `iStrength`) is the fade, the result is mixed over the untouched frame by it. Reported line by line and
+not supported: `iChannel1-3`, `Buffer A-D`, `#version` / `#extension` lines, a user `main()`. `uniform float|int|vec2|vec3|vec4 x;`
+become effect values (0, or `// @uniform x = 0.5`). guns.yml `ads-shader: "thermal_scope.glsl"`, a SIGHT attachment's `ads-shader`
+(wins), `flashlight-shader` on a flashlight gun or a SIDE light. Activation channel: the player's server-side post effect list (the one
+the flashbang and flashlight look use). A post effect cannot read plugin state, so `PostEffectTriggerController` steps a smoothed 0..1
+(the aim progress, the light's on-progress) through the N effects: a fade in, and the effect is removed in the very tick the player
+leaves the sights, swaps weapon, dies or quits. With glslang installed (`shaders.glslang`, `GLSLANG` env or the PATH) the pack
+build compiles every translated shader and skips one that fails.
+
+**The muzzle flash.** The flash part exists only in the first `flash.window-ticks` (2) ticks of a `fire` clip - never while idle,
+walking, running, inspecting, reloading, or between shots. Those ticks it is hung on the live barrel locator (the mounted
+barrel attachment's own tip when there is one): the flash's rotation and the offset of its pivot are read against the barrel's part at
+the first flash frame, then follow that part's live matrix, in the same packet bundle as the receiver. The generated flash cube used to
+ride the ROOT bone, which does not move with the recoil - that was the cube left behind in the air.
+
 ## 0.41: the glitching parts, the flying flash cube, the mistranslated model; shields as rig models
 
 **Parts spinning during animations** (the rifle's hand bones, anything that turns past 180 degrees): the server built the
@@ -242,11 +277,8 @@ has been the model's own `flash` / `muzzle_flash` cubes since 0.21; 0.37 draws t
 and turns it by a random angle about the barrel on every shot (`flash.random-roll`). The generated flash cube and
 `models/muzzle_flash.png` remain only for a model without a flash of its own.
 
-**Blood and bullet holes.** A blood tile is fitted to the collision footprint it lies on (`blood.footprint-fit`): the
-union of the collision boxes whose face is at that level, so the top of a fence post gets a 4 px tile and a trapdoor
-edge a strip, and no quad ever hangs over open air; such a tile is a lone splatter that does not join its neighbours. A
-spill only runs onto a real surface within `connect-step` of the tile's own level (one block in or out: slab, snow layer,
-stair tread), never into air or a liquid. A bullet into water or lava is a splash, never a hole; the hole's surface is
+**Blood and bullet holes.** (0.37 fitted blood TILES to their footprint; since 0.42 a puddle is one entity that shrinks until its rim
+is supported, see "Hits, blood" below.) A bullet into water or lava is a splash, never a hole; the hole's surface is
 resolved again with `FluidCollisionMode.NEVER` from the impact along the bullet, and a face under water gets none unless
 `craters.underwater` is true.
 
@@ -370,7 +402,11 @@ every 4 ticks while the button is down, and `aim.hold-timeout-ticks` without one
 | `/firearms aimpose <gun> <right> <up> <forward>` | the same, shaped like `/viewmodel`: everyone's aim placement of that gun, sixteenths of a block, live |
 | `/firearms aim <player> on|off`, `/firearms fire <player>` | testing from the console: hold the sight, fire one shot |
 | `/viewmodel <player> ...` | admins: set another player's offset |
-| `/firearms reload` | re-read the configs |
+| `/fa anim offset <weapon|default> <state> <x> <y> <z>` | 0.42: the stance state's translation (blocks: right, up, back; `~` keeps, `~0.02` adds), live, saved to guns.yml / shields.yml / config.yml |
+| `/fa anim rotate <weapon|default> <state> <pitch> <yaw> <roll>` | the same for the rotation (degrees). States: `IDLE`, `CROUCH`, `RUN`, `ADS`, `INSPECT_OFFSET`; weapon: a gun / shield id, `held`, `default` |
+| `/fa anim info|reset <weapon|default> <state>` | print the effective values and where they come from / go back to the default |
+| `/firearms blood splash [x y z dx dy dz [volume]]`, `info`, `clear` | 0.42: test and tidy the blood decals (a player with no numbers splashes along their crosshair) |
+| `/firearms reload` | re-read the configs (and the shaders/ folder) |
 
 Permissions: `firearms.use` (default), `firearms.give` and `firearms.admin` (ops).
 
@@ -446,13 +482,21 @@ the thing to send along with the model file.
   the blocks listed under `ballistics.pass-through` is penetrated with reduced damage.
 - Hit zones: head, body and legs multipliers (`damage.zones`); vests (leather chestplates) absorb a share of body
   hits and carry their own durability.
-- Blood (0.35) is a grid of connected puddle tiles: every tile covers one block face, flush on the face's real collision
-  surface (slab tops, snow layers, carpets, stair steps, trapdoors, walls and ceilings). A hit adds volume to the tile
-  behind the victim, one under them and one at random; a full tile spills into a neighbouring face (down a wall, along
-  the shot on a floor) and the tiles join with connected textures - a lone tile is a round splatter, 2x1 / 2x2 / 3x2 ...
-  one seamless pool that dries and fades after `blood.seconds`. Breaking or covering a block removes its tiles. The 32
-  tile textures (`blood/splat_<mask>`, `blood/pool_<mask>`, mask = which of the four neighbours exist: 1 up/north, 2
-  right/east, 4 down/south, 8 left/west) are generated; drop `models/blood/<splat|pool>_<mask>.png` to replace any.
+- Blood (0.42) is ONE display entity per puddle or wall streak (the 0.35-0.41 grid of connected tiles is gone, `blood.seconds`,
+  `max-cells`, `spill-depth`, `connect-step`, `footprint-fit` with it). A floor puddle lies flush on the real collision surface (full
+  block, slab, stair, snow layer: `blood.surface-offset` 0.002 above the VoxelShape height) and is turned along the bullet's horizontal
+  exit vector; over 15-40 ticks it grows with its anchor sliding forward along that vector (`blood.exit-shift`). It never stretches
+  a texture: four generated stage models (`blood/floor_1..4`: 16, 32, 48, 64 px squares at 64 px per block) are swapped as the size passes
+  a stage. A hit near a puddle (`blood.merge-radius`) feeds it - more volume, bigger size, a higher stage - instead of stacking a second
+  one; a puddle shrinks until its rim lies on the same surface level all round (`blood.edge-fit`). A bullet that exits into a wall leaves an
+  impact blob with a streak (`blood/wall_1..7`, 16 px wide, 16..96 px tall) that droops down the wall over 40-120 ticks - slow at first,
+  then faster - until it reaches its drip length or the floor (found with a ray down the wall, so a slab counts at its real height); on
+  the floor it pours into a secondary puddle at the foot of the wall that spreads away from it. Decals stay `blood-lifetime-seconds`
+  (300) after the last blood fed them, turn to the `dried` textures at `blood.dry-at`, and `max-active-blood-decals` (200) caps them: the
+  oldest shrinks away and its display entity is recycled (a pool of `blood.pool-size` idle displays), so entity count and TPS stay flat.
+  Textures: three styles (`blood.styles`) are generated; your own go to `models/blood/<style>/floor_<k>.png` / `wall_<k>.png`
+  (`/firearms pack` writes the generated ones there once to edit; README.txt in that folder). 26.3 models have no `shade` key, so the
+  quad is lit by the block it lies on like any item display, like the craters.
   Other plugins: `plugin.blood().splash(world, from, dir, range, volume)`.
 - Craters on blocks; shell casings fall with gravity and settle on the real surface of slabs, carpets and stairs.
 - Grenades: frag, incendiary and smoke, thrown with left-click after an unpin animation.
@@ -491,7 +535,7 @@ the thing to send along with the model file.
 | blood splatters / craters glow in the dark | until 0.27 decals had a fixed brightness; now they take the light of the block they lie on. Not a texture setting: `ambientocclusion` only affects block models |
 | aiming stops while shooting | fixed in 0.27: while the trigger is held the client is mining the envelope and sends no right-clicks, so the sight timed out; a live trigger stream now keeps the aim (it is released a few ticks after you stop firing) |
 | the gun sways on the sights | not since 0.36 (`sway.aim-multiplier` 0): breathing and walk / run sway are gone while aiming; reload and inspect still play |
-| blood looks the same everywhere | 0.36 has three texture sets picked per wound by weight (`blood.styles`: default, fresh, dried) and writes every generated tile to `models/blood/<style>/` to edit (`blood.export-templates`); `models/blood/README.txt` |
+| blood looks the same everywhere | three texture sets are picked per wound by weight (`blood.styles`: default, fresh, dried) and every generated stage texture is written to `models/blood/<style>/` to edit (`blood.export-templates`); `models/blood/README.txt` |
 | "update did nothing" | an older Firearms jar is still in `plugins/`; delete it and restart |
 | every model purple | one bad item file rejects the whole items definition; run `/firearms check` and fix the warnings |
 | a frame is purple while firing | the pack players hold is older than the server's animation index; run `/firearms pack` and let it re-send |

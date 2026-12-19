@@ -41,6 +41,7 @@ public final class Registry {
     /** 0.40: the raw guns.yml section of every gun (allowed-slots, default-attachments, sound-radius ...). */
     private final Map<String, ConfigurationSection> gunCfg = new HashMap<>();
     private final Map<String, AttachmentType> attachments = new LinkedHashMap<>();   // 0.38 (attachments.yml)
+    private final Map<String, ConfigurationSection> attachmentCfg = new HashMap<>();   // 0.42: the raw attachments.yml entries (ads-shader, flashlight-shader)
     /** attachment model -> its snap frame {x, y, z (px), rx, ry, rz (deg)} and barrel tip {x, y, z} from anim-index.yml (0.38). */
     private final Map<String, double[]> attachSnap = new HashMap<>(), attachBarrel = new HashMap<>();
     /** model -> skin pixel order (u,v pairs) for the classic / slim hand variants (from anim-index.yml). */
@@ -86,7 +87,7 @@ public final class Registry {
     public void load() {
         guns.clear(); gunCfg.clear(); mags.clear(); ammo.clear(); anims.clear(); frameStarts.clear(); clipLengths.clear(); displayModels.clear(); vests.clear(); animSounds.clear(); grenades.clear(); clipNames.clear(); skinClassic.clear(); skinSlim.clear(); shields.clear(); shieldGuns.clear();
         // 0.38: attachments.yml
-        attachments.clear(); attachSnap.clear(); attachBarrel.clear();
+        attachments.clear(); attachmentCfg.clear(); attachSnap.clear(); attachBarrel.clear();
         File atf = new File(plugin.getDataFolder(), "attachments.yml");
         if (!atf.exists()) plugin.saveResource("attachments.yml", false);
         if (!plugin.getConfig().getBoolean("merged-040", false)) mergeDefaults(atf, "attachments.yml", "attachments", List.of("rail_flashlight", "conv_45acp", "conv_57x28"));   // 0.40 (flag set below)
@@ -100,6 +101,7 @@ public final class Registry {
             java.util.Set<String> fits = new java.util.HashSet<>();
             for (String f : s.getStringList("fits")) fits.add(f.trim().toLowerCase());
             if (fits.isEmpty()) fits.add("*");
+            attachmentCfg.put(key, s);
             attachments.put(key, new AttachmentType(key, s.getString("name", id), s.getString("model", "attachments/" + key).toLowerCase(), slot, fits,
                 s.getConfigurationSection("stats"), s.getConfigurationSection("light"), s.getConfigurationSection("caliber"), s.getBoolean("default", false)));
         }
@@ -436,6 +438,12 @@ public final class Registry {
 
     // ------------------------------------------------------------------ attachments (0.38)
 
+    /** 0.42: a top-level string key of an attachment's attachments.yml entry (ads-shader, flashlight-shader), or null. */
+    public String attachmentString(AttachmentType a, String key) {
+        ConfigurationSection c = a == null ? null : attachmentCfg.get(a.id());
+        String v = c == null ? null : c.getString(key);
+        return v == null || v.isBlank() ? null : v.trim();
+    }
     public AttachmentType attachment(String id) { return id == null ? null : attachments.get(id.toLowerCase()); }
     public List<String> attachmentIds() { return new ArrayList<>(attachments.keySet()); }
     public java.util.Collection<AttachmentType> attachments() { return Collections.unmodifiableCollection(attachments.values()); }
