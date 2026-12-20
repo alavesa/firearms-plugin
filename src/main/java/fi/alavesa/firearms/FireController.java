@@ -81,7 +81,6 @@ public final class FireController implements Listener {
     public void onSwing(PlayerArmSwingEvent event) {
         if (event.getHand() != EquipmentSlot.HAND) return;
         Player p = event.getPlayer();
-        if (UnconsciousStateManager.isDown(p.getUniqueId())) { event.setCancelled(true); return; }   // 0.43: a downed player pulls no trigger
         ItemStack item = p.getInventory().getItemInMainHand();
         GunType gun = registry.gunOf(item);
         if (gun == null) return;
@@ -94,7 +93,6 @@ public final class FireController implements Listener {
     public void onInteract(PlayerInteractEvent event) {
         if (event.getHand() != EquipmentSlot.HAND) return;
         Player p = event.getPlayer();
-        if (UnconsciousStateManager.isDown(p.getUniqueId())) { event.setCancelled(true); return; }   // 0.43
         ItemStack item = p.getInventory().getItemInMainHand();
         GunType gun = registry.gunOf(item);
         boolean left = event.getAction() == Action.LEFT_CLICK_AIR || event.getAction() == Action.LEFT_CLICK_BLOCK;
@@ -326,7 +324,6 @@ public final class FireController implements Listener {
     @EventHandler
     public void onReloadKey(PlayerSwapHandItemsEvent event) {
         Player p = event.getPlayer();
-        if (UnconsciousStateManager.isDown(p.getUniqueId())) { event.setCancelled(true); return; }   // 0.43
         ItemStack item = p.getInventory().getItemInMainHand();
         GunType gun = registry.gunOf(item);
         if (gun == null) return;
@@ -694,14 +691,14 @@ public final class FireController implements Listener {
                 if (registry.ensureCharged(mh)) pl.getInventory().setItemInMainHand(mh);
                 if (registry.ensureCharged(oh)) pl.getInventory().setItemInOffHand(oh);
             }
-            if (held != null && registry.displayMode(held.model()) && !plugin.rig().showing(pl) && !UnconsciousStateManager.isDown(pl.getUniqueId())) plugin.rig().show(pl, held, pl.getInventory().getItemInMainHand());   // given / joined holding it (0.43: not while downed; it comes back by itself after waking)
+            if (held != null && registry.displayMode(held.model()) && !plugin.rig().showing(pl)) plugin.rig().show(pl, held, pl.getInventory().getItemInMainHand());   // given / joined holding it (0.43: not while downed; it comes back by itself after waking)
         }
         // The held trigger: an AUTO gun keeps firing at its rate while the trigger state machine reads held - through the
         // one-tick gaps between envelope cells and a lagging swing or two (momentum), never past an ABORT for long.
         if (plugin.trigger() != null) for (Player p : plugin.getServer().getOnlinePlayers()) {
             ItemStack item = p.getInventory().getItemInMainHand();
             GunType gun = registry.gunOf(item);
-            if (gun == null || gun.rhythm() || !registry.isAuto(item, gun) || UnconsciousStateManager.isDown(p.getUniqueId())) continue;
+            if (gun == null || gun.rhythm() || !registry.isAuto(item, gun)) continue;
             if (plugin.trigger().held(p)) fire(p, gun, item);
         }
         // Rhythm guns: keep firing while taps keep arriving inside the window (the cadence stands in for a held button).

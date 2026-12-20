@@ -186,10 +186,7 @@ public final class Ballistics {
                 if (ve.isCancelled()) return;
                 dmgMult = amount > 0 ? dmgMult * ve.getDamage() / amount : dmgMult;
             }
-            // 0.43: a ragdoll hitbox of a downed player: the shot lands on that player, head box = head zone
-            Player ragdoll = plugin.unconscious() != null ? plugin.unconscious().victimOfHitbox(hit.entity) : null;
-            String forcedZone = ragdoll == null ? null : plugin.unconscious().isHeadBox(hit.entity) ? "head" : "body";
-            LivingEntity target = ragdoll != null ? ragdoll : owner(hit.entity, shooter);
+            LivingEntity target = owner(hit.entity, shooter);
             if (target == null) return;
             if (vehicleLike(target)) {
                 // a car / machine: plain damage to its health (the vehicle plugin handles destruction), no blood, no zones
@@ -204,7 +201,7 @@ public final class Ballistics {
             }
             // Shot through a penetrable wall: less damage per layer passed (ballistics.penetration-damage).
             double pen = Math.pow(Math.max(0, Math.min(1, plugin.getConfig().getDouble("ballistics.penetration-damage", 0.9))), hit.penetrations);
-            String zone = forcedZone != null ? forcedZone : zone(target, hit.point, plugin);
+            String zone = zone(target, hit.point, plugin);
             double zoneMult = plugin.getConfig().getDouble("damage.zones." + zone, zone.equals("head") ? 3.0 : zone.equals("legs") ? 0.8 : zone.equals("arms") ? 0.7 : 1.0);
             double amount = gun.damage() * dmgMult * f * pen * zoneMult;
             if (amount <= 0) return;
@@ -227,16 +224,7 @@ public final class Ballistics {
             if (amount <= 0.001) return;
             if (!vehicleLike(target) && plugin.blood() != null && !stoppedByArmor) {
                 plugin.blood().bleed(target, hit.point, hit.dir);
-                if (target instanceof Player bp) plugin.blood().startBleeding(bp.getUniqueId(), plugin.getConfig().getInt("blood.procedural.bleed-ticks", 200));   // 0.43: every shot player keeps bleeding
-            }
-            // 0.43: the unconscious rules (collapse on low health / shock / a lethal non-head shot) and the hits on a downed player
-            if (target instanceof Player up && plugin.unconscious() != null) {
-                double rem = plugin.unconscious().beforeDamage(up, amount, zone, shooter, gun.id(), hit.dir, hit.point);
-                if (rem < 0) {
-                    if (shooter != null && shooter.isOnline()) shooter.playSound(shooter.getLocation(), "minecraft:entity.arrow.hit_player", 0.6f, zone.equals("head") ? 1.9f : 1.4f);
-                    return;
-                }
-                amount = rem;
+                if (target instanceof Player bp) plugin.blood().startBleeding(bp.getUniqueId(), plugin.getConfig().getInt("blood.bleed-ticks", 200));   // a shot player keeps bleeding
             }
             applyingDamage = true;
             try {
@@ -376,7 +364,6 @@ public final class Ballistics {
 
     private static boolean target(Entity e, Player shooter) {
         if (e == shooter || e.isDead()) return false;
-        if (e instanceof Player dp && UnconsciousStateManager.isDown(dp.getUniqueId())) return false;   // 0.43: a downed player is hit through their ragdoll hitboxes
         if (e instanceof org.bukkit.entity.Interaction) return !e.getScoreboardTags().contains("firearms_crater");   // BetterModel-style hitboxes
         if (!(e instanceof LivingEntity le)) return false;
         if (e instanceof Player p && (p.getGameMode() == org.bukkit.GameMode.SPECTATOR || p.getGameMode() == org.bukkit.GameMode.CREATIVE)) return false;

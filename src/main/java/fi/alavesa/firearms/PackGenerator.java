@@ -135,7 +135,8 @@ public final class PackGenerator {
         for (MagType m : registry.mags()) model(dir, m.model(), "mag", done);
         for (AmmoType a : registry.ammos()) model(dir, a.model(), "ammo", done);
         model(dir, plugin.getConfig().getString("craters.model", "crater"), "crater", done);
-        bloodModels(dir, done);
+        BloodPixelFontPackBuilder.files().forEach(files::put);   // 0.44: the live pixel-blood font (7 bar bitmaps + blood_pixel.json)
+        report.add("blood: font firearms:blood_pixel (7 bar glyphs 10..640 px wide, 10 px tall) for the live pixel puddles - no models, no textures per puddle");
         for (GrenadeType gt : registry.grenades()) model(dir, gt.model(), "grenade", done);
         Set<String> casingModels = new LinkedHashSet<>();
         for (GunType g : registry.guns()) { String c = registry.casingModel(g); if (c != null) casingModels.add(c); }
@@ -712,101 +713,6 @@ public final class PackGenerator {
         return out.toByteArray();
     }
 
-    /** The stage models of {@link SingleEntityBloodPuddleManager} (0.42): per texture set (blood.styles, plus "dried" which a
-     *  decal turns into as it ages) 4 floor puddle stages blood/[style/]floor_1..4 (16k x 16k px squares, 64 px per block) and
-     *  7 wall streak stages blood/[style/]wall_1..7 (16 px wide, 16..96 px tall) - each a flat two-sided quad with a generated
-     *  texture, or the artist's own models/blood/&lt;style&gt;/&lt;floor|wall&gt;_&lt;stage&gt;.png. With blood.export-templates
-     *  every generated texture that has no file yet is written there once, to be edited in place. */
-    private void bloodModels(File dir, Set<String> done) throws IOException {
-        int own = 0, exported = 0;
-        List<SingleEntityBloodPuddleManager.Style> styles = new ArrayList<>(SingleEntityBloodPuddleManager.styles(plugin.getConfig()));
-        if (styles.stream().noneMatch(st -> st.name().equals("dried"))) styles.add(SingleEntityBloodPuddleManager.BUILTIN.get("dried"));
-        boolean export = plugin.getConfig().getBoolean("blood.export-templates", true) && !dryRun;
-        List<String> names = new ArrayList<>();
-        int models = 0;
-        for (SingleEntityBloodPuddleManager.Style style : styles) {
-            names.add(style.name());
-            for (boolean wall : new boolean[]{true}) {   // 0.43: floor puddles are procedural (ProceduralBloodPackBuilder)
-                int count = SingleEntityBloodPuddleManager.WALL_STAGES;
-                for (int stage = 1; stage <= count; stage++) {
-                    String name = SingleEntityBloodPuddleManager.modelName(style.name(), wall, stage);
-                    if (!done.add(name)) continue;
-                    File png = SingleEntityBloodPuddleManager.textureFile(dir, style.name(), wall, stage);
-                    byte[] data;
-                    if (png.isFile()) { data = Files.readAllBytes(png.toPath()); own++; }
-                    else {
-                        long seed = 11 + stage * 7L + (wall ? 1000 : 0) + 97L * names.size();
-                        data = SingleEntityBloodPuddleManager.wallPng(stage, seed, style);
-                        if (export) {
-                            try { png.getParentFile().mkdirs(); Files.write(png.toPath(), data); exported++; }
-                            catch (IOException e) { warnings.add("blood: could not write the template " + png.getPath() + ": " + e.getMessage()); }
-                        }
-                    }
-                    String texPath = "assets/" + NS + "/textures/item/" + path(name) + ".png";
-                    files.put(texPath, data);
-                    if (png.isFile() && !wall) animatedTexture(png, data, texPath, null);   // an artist's floor strip of square frames / .mcmeta sidecar; a wall streak is tall on purpose
-                    JsonObject model = new JsonObject();
-                    JsonObject tex = new JsonObject();
-                    tex.addProperty("0", NS + ":item/" + path(name));
-                    tex.addProperty("particle", NS + ":item/" + path(name));
-                    model.add("textures", tex);
-                    JsonArray elements = new JsonArray();
-                    JsonObject e = new JsonObject();
-                    e.add("from", arr(0, 0, 7.99));
-                    e.add("to", arr(16, 16, 8.01));
-                    JsonObject faces = new JsonObject();
-                    // the item display renderer turns the item 180 degrees about Y: the NORTH face is the one seen from outside the block
-                    JsonObject north = new JsonObject(); north.add("uv", arr(0, 0, 16, 16)); north.addProperty("texture", "#0"); faces.add("north", north);
-                    JsonObject south = new JsonObject(); south.add("uv", arr(16, 0, 0, 16)); south.addProperty("texture", "#0"); faces.add("south", south);
-                    e.add("faces", faces);
-                    elements.add(e);
-                    model.add("elements", elements);
-                    JsonObject disp = new JsonObject();
-                    disp.add("fixed", transform(new double[]{0, 0, 0}, new double[]{0, 0, 0}, new double[]{1, 1, 1}));
-                    model.add("display", disp);
-                    put("assets/" + NS + "/models/item/" + path(name) + ".json", GSON.toJson(model));
-                    cmdToModel.put(name, path(name));
-                    cmdKind.put(name, "blood");
-                    models++;
-                }
-            }
-        }
-        if (export) {
-            File readme = new File(new File(dir, "blood"), "README.txt");
-            if (!readme.isFile() || readText(readme).contains("ModularBloodPuddleManager")) {
-                try {
-                    readme.getParentFile().mkdirs();
-                    Files.writeString(readme.toPath(), String.join("\n",
-                        "Blood decals (SingleEntityBloodPuddleManager, 0.42): ONE display entity per puddle / wall streak.",
-                        "",
-                        "One folder per texture set (\"style\", config.yml blood.styles): default/, fresh/, dried/ (dried is also what every",
-                        "decal turns into as it ages). Each set has floor_1..4.png and wall_1..7.png.",
-                        "  floor_<k>.png  the puddle at growth stage k: a square, 16*k px (16, 32, 48, 64) shown 0.25*k blocks wide (64 px per block).",
-                        "                 Texture-right is the direction the shot travelled: the puddle is turned so that it points along the bullet's exit.",
-                        "                 The puddle swaps to the next stage as it grows, so a bigger puddle has MORE pixels, never bigger ones.",
-                        "  wall_<k>.png   a streak on a wall: 16 px wide, 16 / 22 / 30 / 40 / 54 / 72 / 96 px tall, shown 0.25 blocks wide. The impact blob",
-                        "                 is at the top, the streak runs down; the picture is stretched taller as the streak droops, then swaps to the next.",
-                        "Any texture of these sizes works; keep the proportions (a different size is stretched onto the same footprint).",
-                        "",
-                        "The files here were written by /firearms pack from the generated textures. Edit them and run /firearms pack again;",
-                        "delete a file to get the generated one back. A new set: add its name to blood.styles and drop its files into",
-                        "models/blood/<name>/ (missing files fall back to the generated default look).",
-                        "The 0.35-0.41 tile files (splat_<mask>.png / pool_<mask>.png) are no longer used and can be deleted."), StandardCharsets.UTF_8);
-                } catch (IOException ignored) { }
-            }
-        }
-        try {
-            var cfg = plugin.getConfig();
-            File baseDir = new File(plugin.getDataFolder(), "textures/blood_base");
-            var base = ProceduralBloodPackBuilder.loadBase(baseDir, !dryRun);
-            int fam = cfg.getInt("blood.procedural.families", 16), canvas = cfg.getInt("blood.procedural.canvas-size", 64);
-            var pf = ProceduralBloodPackBuilder.files(fam, canvas, base);
-            for (var e : pf.entrySet()) files.put(e.getKey(), e.getValue());
-            report.add("blood: " + pf.size() / 3 + " procedural puddle textures (" + Math.max(1, Math.min(64, fam)) + " families x " + ProceduralBloodPackBuilder.STAGES + " stages, " + canvas + " px) from " + baseDir.getPath() + " - blood_core / blood_mid / blood_edge .png are the colours; no viewmodel-shader marker");
-        } catch (IOException e) { warnings.add("blood: procedural puddles could not be built: " + e.getMessage()); }
-        report.add("blood: " + models + " wall streak stage models (7 stages) in " + names.size() + " texture set(s) " + names + (own > 0 ? ", " + own + " of them your own models/blood/**.png" : "")
-            + (exported > 0 ? ", " + exported + " generated texture(s) written to models/blood/<style>/ to edit" : ""));
-    }
     private static String readText(File f) { try { return Files.readString(f.toPath(), StandardCharsets.UTF_8); } catch (IOException e) { return ""; } }
 
     private void model(File dir, String name, String kind, Set<String> done) throws IOException {

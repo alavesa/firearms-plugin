@@ -158,7 +158,7 @@ public final class Shields implements Listener {
     /** Right-click with the shield in the MAIN hand (no gun), or in the off hand next to an empty / non-gun main hand. */
     @EventHandler(priority = EventPriority.HIGH)
     public void onInteract(PlayerInteractEvent e) {
-        if (!enabled() || UnconsciousStateManager.isDown(e.getPlayer().getUniqueId())) return;
+        if (!enabled()) return;
         if (e.getAction() != Action.RIGHT_CLICK_AIR && e.getAction() != Action.RIGHT_CLICK_BLOCK) return;
         Player p = e.getPlayer();
         if (registry.gunOf(p.getInventory().getItemInMainHand()) != null) return;   // FireController routes that one here itself

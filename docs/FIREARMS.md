@@ -79,38 +79,52 @@ the gun glides onto the sights. A reload started while aiming keeps the aim (the
 sight); a reload started from the hip cannot be aimed through until it is done. On the sights the gun is dead still
 (0.36, `sway.aim-multiplier` 0): no breathing, no walk or run sway; reload and inspect still play.
 
-## 0.43: procedural carpet blood, the unconscious state
+## 0.44: live pixel blood (the 0.43 unconscious state and every older blood system are gone)
 
-**Blood puddles are procedural and large** (`ProceduralBloodPackBuilder`, `SingleEntityBloodPuddleManager`). A shot makes a puddle
-`blood.procedural.initial-scale` (1.8) blocks across at once. Every shot player bleeds (`bleed-ticks`, refreshed per hit, kept up while
-unconscious) and sheds blood under themselves; blood within `merge-radius` of a puddle on the same level feeds that puddle - ONE display
-entity, never a second - whose scale eases over 8 ticks toward `max-scale` (4.2), centre creeping toward the source, and whose
-`ITEM_MODEL` component alone is switched to the next of 5 texture stages when its size crosses a fifth. The textures (16 families x
-`stage_0..4`, 64 px) are synthesised at pack time from `plugins/Firearms/textures/blood_base/blood_core.png`, `blood_mid.png` and
-optional `blood_edge.png` (square colours; defaults are written when the folder is empty - edit and rebuild the pack): seeded metaballs
-+ value noise + tendrils + droplets, one shape field per family, thresholded lower and enveloped wider per stage, so stage k+1 is
-stage k spreading. Models are a flat up quad at y 0.05 with an item definition per texture; no viewmodel-shader marker, no tint. Surface:
-the host block's real collision top + 0.003, fluids rejected; the puddle goes when its floor block is broken. Cap and lifetime are the 0.42
-keys `max-active-blood-decals` (200) and `blood-lifetime-seconds` (300). Wall streaks are unchanged.
-Deviation from the spec's wording: the display gets explicit translation / rotation / scale components (Bukkit `Transformation`), not
-`setTransformationMatrix`: the server splits a matrix with an SVD whose two rotation halves can flip between updates (the 0.41
-spinning-parts bug), and a puddle's scale is exactly the degenerate case; and no `shade: false` (the key does not exist in 26.3).
+**Removed.** The unconscious / downed state (`UnconsciousStateManager`, `JoltRagdollBridge`, `/fa down|revive`, the `unconscious:` and
+`joltragdolls:` config, the JoltRagdolls softdepend), and every earlier blood system: the 0.35-0.41 tile grid, the 0.42 wall streaks and
+stage models, the 0.43 procedural `ItemDisplay` puddles (`SingleEntityBloodPuddleManager`, `ProceduralBloodPackBuilder`,
+`blood/*` models and items, `textures/blood_base`, `blood.styles`, `blood.procedural`). A lethal hit now goes through the normal Minecraft
+death, nothing intercepts it. Only `PixelBloodManager` is called from the hit pipeline.
 
-**Unconscious state** (`UnconsciousStateManager`, `JoltRagdollBridge`; config `unconscious:`). Triggers: health at or under
-`health-threshold` after a hit, `hit-shock-threshold` hits in `hit-shock-window-seconds`, or a lethal non-head shot (the lethal buffer sets
-`downed-health` instead; cooldown; a headshot always kills). For `duration-seconds` the player has no actions at all (events cancelled,
-rig stowed, the held stack untouched, so ammo / attachments / `weapon_instance_uuid` are as they were and the rig returns by itself
-after waking), sees darkness, and a ragdoll body lies where they fell: JoltRagdolls' physics body with the real player hidden and their
-camera riding its head, or - without it - the player lying prone, visible. Two pooled Interaction hitboxes (head, body; axis-aligned
-stand-ins for the prone body) follow the ragdoll every tick and are what bullets and grenades hit; the hit lands on the real player's
-health (`unconscious-damage-multiplier`, zones and armour as normal), so they can be finished: at 0 the ragdoll is removed first (no second
-body), the player is put at its final position and dies, credited to the shooter. Waking (timer or `/fa revive`) puts the player at the
-ragdoll's exact final position, moved at most 1 block up / 0.5 sideways (120 candidates, no lava, never under the world) to a spot a
-0.6 x 1.8 x 0.6 body fits, with `wake-health` and slowness. `/fa down [player]`, `/fa revive [player]`. Quit / kick / world unload /
-disable remove the ragdoll and hitboxes and restore visibility (`kill-on-unconscious-disconnect`).
-JoltRagdolls' API was not available here: the bridge finds its spawn / position / head / impulse / despawn methods by name and parameter
-types, logs what it picked at startup (`Unconscious state: ...`) and falls back to the prone pose when it finds no spawn + position
-method; `joltragdolls.*-method` names force a pick.
+**One TextDisplay per puddle, drawn as a live pixel canvas** (`PixelBloodManager`, `PixelBloodPuddle`, `PuddlePlane`,
+`BloodPixelFontPackBuilder`). 1 pixel = 1/16 block. Pixels are added, darkened, merged and erased at runtime; the pack is built once and
+never reloads. A puddle is at most 160 x 160 pixels (10 x 10 blocks); the display is `FIXED`, one of six cardinal orientations, scale 0.25
+(10 font units x 0.025 blocks x 0.25 = 1/16 block), at the bottom-centre of the tight pixel rectangle + 0.003 outward, moved in the same
+tick as its text so the pixels never shift.
+
+**The font** `firearms:blood_pixel`: a text display steps a line by 10 font units, so every bar is `height 10, ascent 9`; a bitmap glyph
+advances by its width + 1, which `\uE000` (space, advance -1) cancels. Bars `\uE100..\uE106` are 10 x 10 ... 640 x 10 white bitmaps for 1, 2,
+4, 8, 16, 32, 64 pixels; `\uE010..\uE016` skip 1..64 empty pixels. A 45 pixel run of one shade is four bar + kerning pairs.
+
+**Density and shade.** Each pixel is an unsigned byte; five tiers (`#B51A1A`, `#941111`, `#700A0A`, `#4F0606`, `#330303`, thin to thick,
+at 1/52/103/167/218). A write adds saturating; the display is only rebuilt when a pixel's tier changes or a pixel appears. The text is
+row-wise run-length encoded, flushed from a queue, at most `blood.max-rebuilds-per-tick` (16) puddles per tick.
+
+**A hit.** A directional jet of 12-24 droplets (a 10-22 degree cone along the bullet) with a gravity arc, each at most 24 raycast steps,
+lands a dense core (radius 3-8 pixels, density 140-220, a value-noise ragged rim, so not a circle) that then spreads for 10-25 ticks
+(1-2 pixels every 2-3 ticks, a handful of waves, density flowing from the core to a new ring); 16-32 omnidirectional specks reach
+`blood.micro-radius` blocks onto floors and walls, 1 pixel each, a third of them as a 2-4 pixel streak.
+
+**Where it may lie.** Each pixel centre is sampled 0.005 inside the block it rests on: a collision box face must contain it (slabs,
+stairs, snow layers, walls end the puddle exactly at their edge), no liquid, the air side not occluding, and never a chunk load. Breaking,
+burning, fading, exploding or covering a block erases the pixels it carried.
+
+**One owner per pixel.** Puddles are indexed by plane (world, face, distance along the normal in milli-blocks) and their rectangles are
+pairwise disjoint, so nothing z-fights. A pixel inside a rectangle goes to its owner; one near a puddle (`blood.merge-gap-pixels`, spec
+default 1, set to 12 so specks do not each become an entity) grows it, merging every puddle the grown rectangle touches (up to 8 passes) if
+the union stays within 160 x 160; past that the full puddle stays locked and the pixel starts a disjoint neighbour, so a 10+ block pool is
+several canvases meeting pixel to pixel.
+
+**Decay and safety.** `blood-lifetime-seconds` (300) after the last change a puddle erodes from its rim every `blood.fade-step-ticks`
+(`gradual-fade-enabled`), `max-active-blood-entities` (200) recycles the oldest (fading ones are tolerated up to +25 %). Chunk unload, world
+unload and plugin disable despawn the displays; every raycast, merge, wave and erosion is bounded. `/fa blood` shows the counts and
+whether every plane is disjoint, `/fa blood debuggrid` draws a 16 x 16 checkerboard on the block face you look at (exact alignment, no
+gaps), `/fa blood clear [radius]`, `/fa blood splash [x y z dx dy dz [volume]]`.
+
+**Not verified here.** The vanilla text renderer's exact centring / baseline offsets could not be read (no client jar on the machine); the
+layout follows the spec. If the pixels look shifted by a fraction of a pixel, `/fa blood debuggrid` shows it in a second: nudge
+`blood.pivot-offset-x / -y` (font units) and re-place. Nothing here is verified on a real client.
 
 ## 0.42: shields without posture, live stance editing, single-entity blood, Shadertoy shaders, the flash on the barrel
 
@@ -310,8 +324,7 @@ has been the model's own `flash` / `muzzle_flash` cubes since 0.21; 0.37 draws t
 and turns it by a random angle about the barrel on every shot (`flash.random-roll`). The generated flash cube and
 `models/muzzle_flash.png` remain only for a model without a flash of its own.
 
-**Blood and bullet holes.** (0.37 fitted blood TILES to their footprint; since 0.42 a puddle is one entity that shrinks until its rim
-is supported, see "Hits, blood" below.) A bullet into water or lava is a splash, never a hole; the hole's surface is
+**Blood and bullet holes.** (0.37 fitted blood TILES to their footprint; since 0.44 blood is the live pixel canvas, clipped per pixel to the collision shape.) A bullet into water or lava is a splash, never a hole; the hole's surface is
 resolved again with `FluidCollisionMode.NEVER` from the impact along the bullet, and a face under water gets none unless
 `craters.underwater` is true.
 
@@ -515,22 +528,8 @@ the thing to send along with the model file.
   the blocks listed under `ballistics.pass-through` is penetrated with reduced damage.
 - Hit zones: head, body and legs multipliers (`damage.zones`); vests (leather chestplates) absorb a share of body
   hits and carry their own durability.
-- Blood (0.42) is ONE display entity per puddle or wall streak (the 0.35-0.41 grid of connected tiles is gone, `blood.seconds`,
-  `max-cells`, `spill-depth`, `connect-step`, `footprint-fit` with it). A floor puddle lies flush on the real collision surface (full
-  block, slab, stair, snow layer: `blood.surface-offset` 0.002 above the VoxelShape height) and is turned along the bullet's horizontal
-  exit vector; over 15-40 ticks it grows with its anchor sliding forward along that vector (`blood.exit-shift`). It never stretches
-  a texture: four generated stage models (`blood/floor_1..4`: 16, 32, 48, 64 px squares at 64 px per block) are swapped as the size passes
-  a stage. A hit near a puddle (`blood.merge-radius`) feeds it - more volume, bigger size, a higher stage - instead of stacking a second
-  one; a puddle shrinks until its rim lies on the same surface level all round (`blood.edge-fit`). A bullet that exits into a wall leaves an
-  impact blob with a streak (`blood/wall_1..7`, 16 px wide, 16..96 px tall) that droops down the wall over 40-120 ticks - slow at first,
-  then faster - until it reaches its drip length or the floor (found with a ray down the wall, so a slab counts at its real height); on
-  the floor it pours into a secondary puddle at the foot of the wall that spreads away from it. Decals stay `blood-lifetime-seconds`
-  (300) after the last blood fed them, turn to the `dried` textures at `blood.dry-at`, and `max-active-blood-decals` (200) caps them: the
-  oldest shrinks away and its display entity is recycled (a pool of `blood.pool-size` idle displays), so entity count and TPS stay flat.
-  Textures: three styles (`blood.styles`) are generated; your own go to `models/blood/<style>/floor_<k>.png` / `wall_<k>.png`
-  (`/firearms pack` writes the generated ones there once to edit; README.txt in that folder). 26.3 models have no `shade` key, so the
-  quad is lit by the block it lies on like any item display, like the craters.
-  Other plugins: `plugin.blood().splash(world, from, dir, range, volume)`.
+- Blood (0.44) is live pixel canvases, one TextDisplay per puddle: see "0.44: live pixel blood" above. `blood-lifetime-seconds` (300) and
+  `max-active-blood-entities` (200) bound it.
 - Craters on blocks; shell casings fall with gravity and settle on the real surface of slabs, carpets and stairs.
 - Grenades: frag, incendiary and smoke, thrown with left-click after an unpin animation.
 - With RP Engine, a shot player plays a flinch emote chosen by hit zone and side (`hit-animations`).

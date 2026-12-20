@@ -29,9 +29,8 @@ public final class FirearmsPlugin extends JavaPlugin {
     PackHost packHost;
     DisplayRig rig;
     ComposableWeaponAnimator animator;
-    SingleEntityBloodPuddleManager blood;
+    PixelBloodManager blood;
     PostEffectTriggerController shaderTriggers;
-    UnconsciousStateManager unconscious;
     WeaponBallisticsOriginSolver origins;
     Viewmodels viewmodels;
     Flash flash;
@@ -53,8 +52,6 @@ public final class FirearmsPlugin extends JavaPlugin {
     /** Where shots and casings leave the gun: the .bbmodel's barrel / shell_eject locators through the live rig (0.37). */
     public WeaponBallisticsOriginSolver origins() { return origins; }
     public Viewmodels viewmodels() { return viewmodels; }
-    /** 0.43: the unconscious / downed state (JoltRagdolls ragdoll or the fallback pose). */
-    public UnconsciousStateManager unconscious() { return unconscious; }
     /** 0.42: per-weapon ADS / flashlight screen shaders (imported Shadertoy files). */
     public PostEffectTriggerController shaderTriggers() { return shaderTriggers; }
 
@@ -79,7 +76,7 @@ public final class FirearmsPlugin extends JavaPlugin {
     public DisplayRig rig() { return rig; }
     public ComposableWeaponAnimator animator() { return animator; }
     /** Blood puddles; other plugins may call blood().splash(world, from, dir, range, volume) for their own wounds. */
-    public SingleEntityBloodPuddleManager blood() { return blood; }
+    public PixelBloodManager blood() { return blood; }
     /** Guns, mags and the pack's models: Registry#modelItem("vfx/blood_splatter") gives an item showing any pack model. */
     public Registry registry() { return registry; }
     public FireController controller() { return controller; }
@@ -92,6 +89,12 @@ public final class FirearmsPlugin extends JavaPlugin {
     public void onEnable() {
         saveDefaultConfig();
         new File(getDataFolder(), "models").mkdirs();
+        // 0.44: the unconscious state, JoltRagdolls bridge and the 0.40-0.43 blood systems are gone: drop their dead keys once.
+        if (!getConfig().getBoolean("blood-044", false)) {
+            for (String dead : new String[]{"unconscious", "joltragdolls", "blood.procedural", "blood.styles"}) getConfig().set(dead, null);
+            getConfig().set("blood-044", true);
+            saveConfig();
+        }
         // 0.7: first-person arms are OFF by default (model hands in the .bbmodel). Flip an existing config once.
         if (!getConfig().getBoolean("arms-default-off", false)) {
             getConfig().set("arms.enabled", false);
@@ -167,10 +170,8 @@ public final class FirearmsPlugin extends JavaPlugin {
         getServer().getScheduler().runTaskTimer(this, shaderTriggers::tick, 1L, 1L);
         flashlights = new Flashlights(this, registry);
         getServer().getScheduler().runTaskTimer(this, flashlights::tick, 1L, 1L);
-        blood = new SingleEntityBloodPuddleManager(this, registry);
+        blood = new PixelBloodManager(this);
         blood.start();
-        unconscious = new UnconsciousStateManager(this, registry);
-        unconscious.start();
         controller = new FireController(this, registry, ballistics, casings);
         getServer().getPluginManager().registerEvents(controller, this);
         getServer().getScheduler().runTaskTimer(this, casings::tick, 1L, 1L);
@@ -242,8 +243,7 @@ public final class FirearmsPlugin extends JavaPlugin {
         if (shields != null) shields.clearAll();
         if (flashlights != null) flashlights.clearAll();
         if (flash != null) flash.clearAll();
-        if (unconscious != null) unconscious.shutdown();
-        if (blood != null) blood.clearAll();
+        if (blood != null) blood.shutdown();
         if (shaderTriggers != null) shaderTriggers.clearAll();
         if (animator != null) animator.clearAll();
         if (packHost != null) packHost.stop();
