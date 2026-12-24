@@ -36,6 +36,8 @@ final class DisplayRig {
         double[] fpRotation, fpTranslation, fpScale;
         float[][] rest;
         final Map<String, List<float[][]>> clips = new LinkedHashMap<>();
+        final java.util.Set<String> looping = new java.util.HashSet<>();   // clips Blockbench loops
+        boolean staticFromIdle;                            // the model has no static animation; its idle stands in for one
         final List<Loc> locators = new ArrayList<>();      // 0.37: barrel / shell_eject points of the .bbmodel (poses.bin FPOSES2)
         Loc locator(WeaponBallisticsOriginSolver.Role role) { for (Loc l : locators) if (l.role == role) return l; return null; }
     }
@@ -62,7 +64,14 @@ final class DisplayRig {
         // 0.42: the muzzle flash is a child of the live BARREL locator while it is on screen: per flash part, the flash's rotation
         // relative to the barrel's part and its pivot's offset in that part's frame, taken from the first flash frame of a shot
         double[][][] flashRef; double[] flashScale0;
-        String clip; int frame = -1; double stretch = 1; int startTick; Runnable then;
+        // 0.45: the model animation on the bones. NEVER null: "static" (the holding pose of the .bbmodel) from the moment the gun is
+        // drawn, a one-shot (fire, reload, inspect, equip ...) while it runs, and "static" again the tick it ends. Walking,
+        // running, crouching and aiming live in the animator's layers in front of it and have no way to touch it.
+        String activeModelAnimation = BBModelAnimations.STATIC; int staticSince;
+        boolean holding() { return BBModelAnimations.STATIC.equals(activeModelAnimation); }
+        /** Back to the holding pose, whatever was playing. */
+        void hold() { activeModelAnimation = BBModelAnimations.STATIC; then = null; loop = false; frame = -1; }
+        int frame = -1; double stretch = 1; int startTick; Runnable then;
         boolean aiming, spawned;
         double aimT;                                       // 0 = the hip pose H shown, 1 = the aim pose A; stepped by the server between them
         double lastPitch = 1e9; boolean lastSneak;
@@ -99,12 +108,12 @@ final class DisplayRig {
 
     /** Read models/poses.bin (after /firearms pack and on enable). */
     void load() {
-        models.clear();
+        Map<String, ModelPoses> read = new HashMap<>();
         File f = new File(new File(plugin.getDataFolder(), "models"), "poses.bin");
-        if (!f.isFile()) return;
+        if (!f.isFile()) { models.clear(); return; }
         try (DataInputStream in = new DataInputStream(new java.io.BufferedInputStream(new java.io.FileInputStream(f), 1 << 16))) {
             String version = in.readUTF();
-            if (!version.equals("FPOSES1") && !version.equals("FPOSES2") && !version.equals("FPOSES3")) throw new java.io.IOException("unknown poses.bin version " + version);
+            if (!version.equals("FPOSES1") && !version.equals("FPOSES2") && !version.equals("FPOSES3") && !version.equals("FPOSES4")) throw new java.io.IOException("unknown poses.bin version " + version);
             int n = in.readInt();
             for (int m = 0; m < n; m++) {
                 ModelPoses mp = new ModelPoses();
@@ -116,23 +125,25 @@ final class DisplayRig {
                 for (int a = 0; a < 3; a++) mp.fpRotation[a] = in.readDouble(); for (int a = 0; a < 3; a++) mp.fpTranslation[a] = in.readDouble(); for (int a = 0; a < 3; a++) mp.fpScale[a] = in.readDouble();
                 mp.rest = readFrame(in, parts);
                 int clips = in.readInt();
-                for (int c = 0; c < clips; c++) { String key = in.readUTF(); int frames = in.readInt(); List<float[][]> list = new ArrayList<>(frames); for (int fr = 0; fr < frames; fr++) list.add(readFrame(in, parts)); mp.clips.put(key, list); }
-                if (version.equals("FPOSES2") || version.equals("FPOSES3")) {
+                for (int c = 0; c < clips; c++) { String key = in.readUTF(); int flags = version.equals("FPOSES4") ? in.readByte() : 0; if ((flags & 1) != 0) mp.looping.add(key); if ((flags & 2) != 0) mp.staticFromIdle = true; int frames = in.readInt(); List<float[][]> list = new ArrayList<>(frames); for (int fr = 0; fr < frames; fr++) list.add(readFrame(in, parts)); mp.clips.put(key, list); }
+                if (!version.equals("FPOSES1")) {
                     int nl = in.readInt();
                     for (int l = 0; l < nl; l++) {
                         String ln = in.readUTF(); int role = in.readByte(); int part = in.readInt();
                         double[] q = new double[3], fw = new double[3], r = {1, 0, 0, 0, 1, 0, 0, 0, 1};
                         for (int k = 0; k < 3; k++) q[k] = in.readDouble();
                         for (int k = 0; k < 3; k++) fw[k] = in.readDouble();
-                        if (version.equals("FPOSES3")) for (int k = 0; k < 9; k++) r[k] = in.readDouble();
+                        if (!version.equals("FPOSES2")) for (int k = 0; k < 9; k++) r[k] = in.readDouble();
                         WeaponBallisticsOriginSolver.Role[] roles = WeaponBallisticsOriginSolver.Role.values();
                         if (role >= 0 && role < roles.length && part < parts) mp.locators.add(new Loc(ln, roles[role], part, q, fw, r));
                     }
                 }
-                models.put(name, mp);
+                read.put(name, mp);
             }
+            models.clear(); models.putAll(read);   // all or nothing: a damaged file never leaves half the guns without a rig
+            showFailed.clear(); noPoses.clear();
             plugin.getLogger().info("Display rig: poses for " + models.keySet());
-        } catch (Exception e) { plugin.getLogger().warning("Display rig: could not read models/poses.bin: " + e); }
+        } catch (Exception e) { plugin.getLogger().warning("Display rig: could not read models/poses.bin (" + e + ") - the poses loaded before stay in use; run /firearms pack to write it again"); }
     }
     private static float[][] readFrame(DataInputStream in, int parts) throws java.io.IOException {
         float[][] out = new float[parts][];
@@ -141,6 +152,25 @@ final class DisplayRig {
     }
 
     private static int countNull(float[][] f) { int n = 0; for (float[] x : f) if (x == null) n++; return n; }
+    /** The holding pose now: the "static" clip (looped or held as Blockbench says), or the rest matrices of a model without one. */
+    private static float[][] holdPose(Active a, int now) {
+        List<float[][]> f = a.poses.clips.get(BBModelAnimations.STATIC);
+        if (f == null || f.isEmpty()) return a.poses.rest;
+        if (f.size() == 1) return f.get(0);
+        int t = Math.max(0, now - a.staticSince);
+        return f.get(a.poses.looping.contains(BBModelAnimations.STATIC) ? t % Math.max(1, f.size() - 1) : Math.min(t, f.size() - 1));
+    }
+    /** What this player's gun bones are playing ("static" at rest), null without a rig. */
+    String activeModelAnimation(Player p) { Active a = active.get(p.getUniqueId()); return a == null ? null : a.activeModelAnimation; }
+    /** Client-side entities of every rig on the server (for /firearms doctor). */
+    int entityCount() { int n = 0; for (Map<UUID, Active> m : List.of(active, offhand)) for (Active a : m.values()) n += riders(a).size() + (a.spacer == null ? 0 : 1); return n; }
+    int rigCount() { return active.size() + offhand.size(); }
+    /** Rigs whose player is gone: always 0 unless something is wrong. */
+    int orphanRigs() { int n = 0; for (Map<UUID, Active> m : List.of(active, offhand)) for (UUID id : m.keySet()) if (plugin.getServer().getPlayer(id) == null) n++; return n; }
+    List<String> clipsOf(String model) { ModelPoses mp = models.get(model); return mp == null ? List.of() : new ArrayList<>(mp.clips.keySet()); }
+    private final Map<UUID, Integer> showFailed = new HashMap<>();             // no new try before this tick (a failure is not repeated 20 times a second)
+    private final java.util.Set<String> noPoses = new java.util.HashSet<>();   // models already reported as missing from poses.bin
+
     boolean has(String model) { return models.containsKey(model); }
     boolean showing(Player p) { return active.containsKey(p.getUniqueId()); }
     /** Parts spawned for this player's rig (0 = no rig). */
@@ -164,7 +194,12 @@ final class DisplayRig {
     private void show(Player p, GunType gun, ItemStack held, boolean off) {
         if (off) hideOff(p); else hide(p);
         ModelPoses mp = models.get(gun.model());
-        if (mp == null || !NmsDisplay.available()) return;
+        if (mp == null) {
+            if (noPoses.add(gun.model())) plugin.getLogger().severe("Display rig: no poses for model '" + gun.model() + "' (gun " + gun.id() + ") - it is INVISIBLE in first person until the pack is built: /firearms pack");
+            return;
+        }
+        if (!NmsDisplay.available()) return;
+        if (showFailed.getOrDefault(p.getUniqueId(), Integer.MIN_VALUE) > plugin.getServer().getCurrentTick()) return;
         if (p.getGameMode() == org.bukkit.GameMode.SPECTATOR) return;
         if (off && !gun.isShield()) return;
         Active a = new Active();
@@ -189,7 +224,8 @@ final class DisplayRig {
                 if ((v == 3 || v == 4) && plugin.getConfig().getBoolean("flash.fullbright", true)) NmsDisplay.brightness(part, 15, 15);
                 a.parts.add(part);
             }
-            a.current = mp.rest;
+            a.staticSince = plugin.getServer().getCurrentTick();
+            a.current = holdPose(a, a.staticSince);
             a.lastSent = new double[mp.partCmd.length][][];
             a.lastShown = new double[mp.partCmd.length][][]; a.visible = new boolean[mp.partCmd.length];
             a.flashRef = new double[mp.partCmd.length][][]; a.flashScale0 = new double[mp.partCmd.length];
@@ -217,10 +253,13 @@ final class DisplayRig {
             a.lastRemount = a.lastRespawn = plugin.getServer().getCurrentTick();
             if (staticTest) a.lastPitch = -1e9;   // never re-sent
             (a.off ? offhand : active).put(p.getUniqueId(), a);
+            if (!a.off && plugin.flashlights() != null && plugin.flashlights().on(p)) lamp(p, true);   // a rig built again (world change, respawn) keeps the lamp it had
             if (plugin.getConfig().getBoolean("display.rig.debug", false)) plugin.getLogger().info("Display rig for " + p.getName() + ": " + real.size() + " part(s), ids " + NmsDisplay.ids(real).subList(0, Math.min(5, real.size())) + "..., hidden in rest pose: " + countNull(mp.rest));
         } catch (Exception e) {
             plugin.getLogger().warning("Display rig for " + p.getName() + " failed: " + e);
-            try { List<NmsDisplay.Part> real = new ArrayList<>(); for (NmsDisplay.Part pt : a.parts) if (pt != null) real.add(pt); NmsDisplay.remove(p, real); } catch (Exception ignored) { }
+            showFailed.put(p.getUniqueId(), plugin.getServer().getCurrentTick() + 100);
+            (a.off ? offhand : active).remove(p.getUniqueId());
+            remove(p, a);   // parts, attachments and spacer: whatever of it was sent already
         }
     }
 
@@ -228,8 +267,10 @@ final class DisplayRig {
     void hideOff(Player p) { remove(p, offhand.remove(p.getUniqueId())); }
     private void remove(Player p, Active a) {
         if (a == null) return;
-        try { List<NmsDisplay.Part> real = new ArrayList<>(); for (NmsDisplay.Part pt : a.parts) if (pt != null) real.add(pt); if (a.spacer != null) real.add(a.spacer); for (Mount m : a.mounts) real.add(m.part); NmsDisplay.remove(p, real); } catch (Exception ignored) { }
+        try { List<NmsDisplay.Part> real = new ArrayList<>(); for (NmsDisplay.Part pt : a.parts) if (pt != null) real.add(pt); if (a.spacer != null) real.add(a.spacer); for (Mount m : a.mounts) real.add(m.part); NmsDisplay.remove(p, real); }
+        catch (Exception ex) { plugin.getLogger().warning("Display rig of " + p.getName() + " could not be removed: " + ex); }
     }
+    void forget(UUID id) { showFailed.remove(id); active.remove(id); offhand.remove(id); }
 
     /**
      * 0.38: the attachments of the gun item as rig parts. For each mounted attachment whose slot the weapon model has a
@@ -411,7 +452,7 @@ final class DisplayRig {
         if (a == null) { if (then != null) then.run(); return; }
         List<float[][]> frames = a.poses.clips.get(clip);
         if (frames == null || frames.isEmpty()) { if (then != null) then.run(); return; }
-        a.clip = clip; a.frame = 0; a.startTick = plugin.getServer().getCurrentTick();
+        a.activeModelAnimation = clip; a.loop = false; a.frame = 0; a.startTick = plugin.getServer().getCurrentTick();
         a.stretch = totalTicks > 0 ? (double) totalTicks / Math.max(1, frames.size() - 1) : 1.0;
         a.then = then;
         a.current = frames.get(0);
@@ -432,10 +473,10 @@ final class DisplayRig {
         if (o != null) { GunType f2 = registry.gunOrShield(o.gun.id()); if (f2 != null) { o.gun = f2; shieldHands(o, f2, true); } send(p, o, 2, true); }
     }
 
-    void stopClip(Player p) { Active a = active.get(p.getUniqueId()); if (a != null) { a.clip = null; a.then = null; } }
+    void stopClip(Player p) { Active a = active.get(p.getUniqueId()); if (a != null && !a.holding()) a.hold(); }
 
     void aim(Player p, boolean on) { Active a = active.get(p.getUniqueId()); if (a != null) a.aiming = on; }
-    boolean playing(Player p) { Active a = active.get(p.getUniqueId()); return a != null && a.clip != null; }
+    boolean playing(Player p) { Active a = active.get(p.getUniqueId()); return a != null && !a.holding(); }
 
     /** Every tick: advance clips, then send what changed (also when the pitch moved: the rig rides above the eyes). */
     void tick() {
@@ -446,7 +487,7 @@ final class DisplayRig {
             if (p == null || !p.isOnline()) { active.remove(e.getKey()); continue; }
             GunType heldNow = registry.rigGunOf(p.getInventory().getItemInMainHand());
             if (heldNow == null || !heldNow.id().equals(a.gun.id())) { hide(p); continue; }   // by id: a registry reload makes new GunType objects
-            tickOne(p, a, now, true);
+            try { tickOne(p, a, now, true); } catch (Exception ex) { broke(p, a, ex); }
         }
         for (var e : new ArrayList<>(offhand.entrySet())) {
             Player p = plugin.getServer().getPlayer(e.getKey());
@@ -454,8 +495,16 @@ final class DisplayRig {
             if (p == null || !p.isOnline()) { offhand.remove(e.getKey()); continue; }
             ShieldType sh = registry.shieldOf(p.getInventory().getItemInOffHand());
             if (sh == null || !sh.id().equals(a.gun.id())) { hideOff(p); continue; }
-            tickOne(p, a, now, !active.containsKey(e.getKey()));   // the animator ticks once per player: the main rig does it when there is one
+            try { tickOne(p, a, now, !active.containsKey(e.getKey())); }   // the animator ticks once per player: the main rig does it when there is one
+            catch (Exception ex) { broke(p, a, ex); }
         }
+    }
+
+    /** One player's rig failed: take it down (it is built again in 5 s) and leave everybody else's alone. */
+    private void broke(Player p, Active a, Exception ex) {
+        plugin.getLogger().log(java.util.logging.Level.WARNING, "Display rig of " + p.getName() + " (" + a.gun.id() + ", " + a.activeModelAnimation + ") failed and is rebuilt in 5 s", ex);
+        showFailed.put(p.getUniqueId(), plugin.getServer().getCurrentTick() + 100);
+        if (a.off) hideOff(p); else hide(p);
     }
 
     private void tickOne(Player p, Active a, int now, boolean driveAnimator) {
@@ -471,8 +520,8 @@ final class DisplayRig {
             ItemStack heldStack = p.getInventory().getItemInMainHand();
             AttachmentType.Loadout lo = a.gun.isShield() ? AttachmentType.Loadout.NONE : registry.loadout(heldStack);
             if (driveAnimator) animator().tick(p, a.gun, st, new ComposableWeaponAnimator.Inputs(a.aiming, p.isSneaking(), p.isSprinting(),
-                fc != null && fc.firedRecently(p, 10), a.clip != null && a.clip.startsWith("fire"), p.getPing(),
-                plugin.viewmodels() == null || plugin.viewmodels().of(p).bobbing, stance, lo.sway(), lo.aimTicks(), a.clip != null && a.clip.startsWith("inspect")));
+                fc != null && fc.firedRecently(p, 10), a.activeModelAnimation.startsWith("fire"), p.getPing(),
+                plugin.viewmodels() == null || plugin.viewmodels().of(p).bobbing, stance, lo.sway(), lo.aimTicks(), a.activeModelAnimation.startsWith("inspect")));
             if (a.gun.isShield()) animator().composeShield(a.gun, st);   // 0.42: the shield's own layer: sway, no sprint / crouch posture
             if (!a.gun.isShield() && !a.mountStamp.equals(registry.mountStamp(heldStack))) refreshAttachments(p);   // mounted / unmounted elsewhere than the menu
             // 0.41: a shield's "aim" is its raise (Shields), and its lowered / lean pose comes in as an extra layer
@@ -480,29 +529,28 @@ final class DisplayRig {
             double newT = a.gun.isShield() && plugin.shields() != null ? plugin.shields().raiseT(p) : animator().aimT(st);
             boolean stepping = Math.abs(newT - a.aimT) > 1e-9;
             a.aimT = newT;
-            // 0.38: locomotion loops - a clip named walk / run / idle in the .bbmodel plays on its own while the player moves
-            // (or stands) and no other clip is playing; it is dropped the moment anything else wants the rig
+            // A model WITHOUT a holding pose of its own may animate its bones while the player moves (clips named walk / run in the
+            // .bbmodel). One with a "static" never does: its walk, run, crouch and aim come from the animator alone, on top of it.
             String wantLoop = a.aiming || stepping ? null : loopClip(a, st);
-            if (a.loop && a.clip != null && (wantLoop == null || !wantLoop.equals(a.clip))) { a.clip = null; a.then = null; a.loop = false; a.current = blendPose(a.poses, a.aimT); duration = 3; }
-            if (a.clip == null && wantLoop != null) { a.loop = true; play(p, wantLoop, 0, null); }
-            if (a.clip != null) {
-                List<float[][]> frames = a.poses.clips.get(a.clip);
+            if (a.loop && !a.holding() && !a.activeModelAnimation.equals(wantLoop)) { a.hold(); a.current = blendPose(a, now); duration = 3; }
+            if (a.holding() && wantLoop != null) { play(a, p, wantLoop, 0, null); a.loop = true; }
+            if (!a.holding()) {
+                List<float[][]> frames = a.poses.clips.get(a.activeModelAnimation);
                 if (!(a.stretch > 0) || !Double.isFinite(a.stretch)) a.stretch = 1.0;
                 int idx = (int) Math.floor((now - a.startTick) / a.stretch);
-                if (idx >= frames.size()) {
-                    if (a.loop && wantLoop != null && wantLoop.equals(a.clip)) { a.frame = 0; a.startTick = now; a.current = frames.get(0); duration = 1; }   // around again
+                if (frames == null || idx >= frames.size()) {
+                    if (a.loop && frames != null) { a.frame = 0; a.startTick = now; a.current = frames.get(0); duration = 1; }   // around again
                     else {
-                        a.clip = null; a.loop = false; Runnable then = a.then; a.then = null;
-                        a.current = blendPose(a.poses, a.aimT);
+                        Runnable then = a.then;
+                        a.hold();                       // the one-shot is over: the holding pose, never the raw modelled one
+                        a.current = blendPose(a, now);
                         duration = 2;
                         if (then != null) then.run();
                     }
                 } else if (idx != a.frame) { a.frame = idx; a.current = frames.get(idx); duration = Math.max(1, (int) Math.round(a.stretch)); }
                 else duration = 0;
-            } else if (stepping) {
-                a.current = blendPose(a.poses, a.aimT);
             } else {
-                float[][] want = a.aimT >= 1 && a.poses.clips.containsKey("aim") ? a.poses.clips.get("aim").get(0) : a.poses.rest;
+                float[][] want = blendPose(a, now);
                 if (want != a.current) { a.current = want; duration = 1; }
                 else duration = 0;
             }
@@ -556,7 +604,7 @@ final class DisplayRig {
             int remountEvery = plugin.getConfig().getInt("display.rig.remount-ticks", 0);
             if (a.remountAsked || (remountEvery > 0 && now - a.lastRemount >= remountEvery)) { a.remountAsked = false; a.lastRemount = now; reride(p, a); }
             int respawnEvery = plugin.getConfig().getInt("display.rig.respawn-seconds", 0) * 20;
-            boolean idle = a.clip == null && !stepping && !gliding;
+            boolean idle = a.holding() && !stepping && !gliding;
             if (a.respawnAsked || (respawnEvery > 0 && idle && now - a.lastRespawn >= respawnEvery)) { a.respawnAsked = false; respawn(p, a); }
         }
     }
@@ -565,6 +613,7 @@ final class DisplayRig {
      *  idle while standing still (and the model has an idle clip); null = none. */
     private String loopClip(Active a, ComposableWeaponAnimator.State st) {
         if (!plugin.getConfig().getBoolean("anim.loops", true)) return null;
+        if (a.poses.clips.containsKey(BBModelAnimations.STATIC) && !a.poses.staticFromIdle) return null;   // nothing overrides the holding pose
         if (st.runW > 0.5 && a.poses.clips.containsKey("run")) return "run";
         if (st.walkW > 0.5 && a.poses.clips.containsKey("walk")) return "walk";
         if (st.walkW > 0.5 && a.poses.clips.containsKey("run")) return "run";
@@ -647,16 +696,18 @@ final class DisplayRig {
         try { NmsDisplay.sendAll(p, packets); } catch (Exception e) { plugin.getLogger().warning("Display rig update failed: " + e); }
     }
 
-    /** The rest pose blended toward the aim clip's pose by t, per part: translation and scale linearly, rotation as a
+    /** The holding pose, blended toward the aim clip's pose by the aim progress, per part: translation and scale linearly, rotation as a
      *  quaternion. These are the parts' poses inside the gun (small moves); the big hip-to-aim move is the shared hand. */
-    private static float[][] blendPose(ModelPoses mp, double t) {
+    private static float[][] blendPose(Active a, int now) {
+        ModelPoses mp = a.poses; double t = a.aimT;
+        float[][] from = holdPose(a, now);
         List<float[][]> aim = mp.clips.get("aim");
-        if (aim == null || aim.isEmpty() || t <= 0) return mp.rest;
+        if (aim == null || aim.isEmpty() || t <= 0) return from;
         float[][] b = aim.get(0);
         if (t >= 1) return b;
-        float[][] out = new float[mp.rest.length][];
+        float[][] out = new float[from.length][];
         for (int i = 0; i < out.length; i++) {
-            float[] r = mp.rest[i], q = i < b.length ? b[i] : null;
+            float[] r = from[i], q = i < b.length ? b[i] : null;
             out[i] = r == null || q == null ? (t < 0.5 ? r : q) : lerpPose(r, q, (float) t);
         }
         return out;
@@ -862,7 +913,7 @@ final class DisplayRig {
 
     /** Is a muzzle flash allowed on screen now: only inside the first {@code flash.window-ticks} (default 2) ticks of a shot's fire clip. */
     private boolean flashLive(Active a) {
-        if (a.clip == null || !a.clip.startsWith("fire")) return false;
+        if (!a.activeModelAnimation.startsWith("fire")) return false;
         int window = Math.max(1, plugin.getConfig().getInt("flash.window-ticks", 2));
         return plugin.getServer().getCurrentTick() - a.startTick < window;
     }

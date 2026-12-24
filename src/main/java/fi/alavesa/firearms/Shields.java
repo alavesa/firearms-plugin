@@ -60,7 +60,7 @@ public final class Shields implements Listener {
     static final class St {
         ShieldType type; EquipmentSlot slot;        // the shield in hand now (null = none)
         boolean raised, leaning, leanHeld;
-        int lastQ = -1000, qPress = -1000, raiseSeen = -1000, lastClick = -1000, lastHint = -1000;
+        int lastQ = -1000, qPress = -1000, offTry = -1000, raiseSeen = -1000, lastClick = -1000, lastHint = -1000;
         double raiseW, leanW;                      // linear progress 0..1, eased when read
         boolean weighted;
         boolean paired;                            // 0.41: a gun in the main hand next to the off-hand shield
@@ -185,8 +185,11 @@ public final class Shields implements Listener {
             case "toggle" -> { if (!repeat) lean(p, st, !st.leaning); }
             case "hold" -> { if (!st.leaning) lean(p, st, true); st.leanHeld = true; }
             default -> {   // hybrid: a held key leans while held; a tap toggles
+                // the client's key repeat starts ~10 ticks after the press (the 1st repeat of a HELD Q is no second tap), then comes
+                // every 1-2 ticks
+                boolean first = n - st.qPress >= 6 && n - st.qPress <= 12 && !st.leanHeld;
                 if (!st.leaning) { lean(p, st, true); st.qPress = n; st.leanHeld = false; }
-                else if (repeat) st.leanHeld = true;
+                else if (repeat || first) st.leanHeld = true;
                 else lean(p, st, false);
             }
         }
@@ -238,7 +241,10 @@ public final class Shields implements Listener {
             // 0.41: the off-hand shield rig comes and goes with the item in the off hand; drawing it plays its equip animation
             if (st.slot == EquipmentSlot.OFF_HAND) {
                 boolean showing = plugin.rig() != null && plugin.rig().showingOff(p);
-                if (!showing || !s.id().equals(st.offRigOf)) equipOff(p, st, s);
+                boolean other = !s.id().equals(st.offRigOf);
+                // a rig that could not be shown (its pack part is missing, a spectator) is tried again every 2 s, not every tick:
+                // each try restarted the equip time and its sound, and the shield could never be raised
+                if (p.getGameMode() != org.bukkit.GameMode.SPECTATOR && !p.isDead() && (other || (!showing && n - st.offTry >= 40))) { st.offTry = n; equipOff(p, st, s, other); }
             } else if (st.offRigOf != null) { if (plugin.rig() != null) plugin.rig().hideOff(p); st.offRigOf = null; }
             if (holdRaise && st.raised && n - st.raiseSeen > raiseTimeout) raise(p, st, false);
             if (st.leaning && st.leanHeld && n - st.lastQ > release) lean(p, st, false);
@@ -263,12 +269,13 @@ public final class Shields implements Listener {
 
     /** The shield appeared in the OFF hand: its rig (a second one next to the gun's) and its equip animation - equip_gun next to
      *  a gun, equip alone - stretched to equip-seconds, during which it cannot be raised. */
-    private void equipOff(Player p, St st, ShieldType s) {
+    private void equipOff(Player p, St st, ShieldType s, boolean drawn) {
         GunType g = registry.shieldGun(s.id());
         st.offRigOf = s.id();
         if (g == null || plugin.rig() == null || !registry.displayMode(g.model())) return;
         ItemStack off = p.getInventory().getItemInOffHand();
         plugin.rig().showOff(p, g, off);
+        if (!drawn) return;   // the same shield again: only its rig comes back
         boolean paired = registry.gunOf(p.getInventory().getItemInMainHand()) != null;
         String clip = paired && plugin.rig().hasClip(p, true, "equip_gun") ? "equip_gun" : "equip";
         int ticks = equipTicks(g, clip);

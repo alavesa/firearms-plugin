@@ -94,6 +94,13 @@ public final class BallisticArmorAndHelmetManager implements Listener {
         return false;
     }
 
+    /** The points of a vest or helmet are spent by bullets (and, for a helmet that is no bullet stopper, by the blows of {@link #onDamage})
+     *  - never by the game's own armour wear, which took one from both at every hit of anything (0.45). */
+    @EventHandler(ignoreCancelled = true)
+    public void onWear(org.bukkit.event.player.PlayerItemDamageEvent e) {
+        if (registry.vestOf(e.getItem()) != null || registry.helmetOf(e.getItem()) != null) e.setCancelled(true);
+    }
+
     /** Non-bulletproof helmets: melee, falls, contact and flying into walls hurt less; the helmet wears one point per hit. */
     @EventHandler(ignoreCancelled = true, priority = EventPriority.HIGH)
     public void onDamage(EntityDamageEvent e) {

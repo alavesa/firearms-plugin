@@ -131,7 +131,10 @@ public final class Ballistics {
             Hit eyeHit = trace(eye, dir, gun.hitscanRange(), shooter);
             Location target = eyeHit != null ? eyeHit.point : eye.clone().add(dir.clone().multiply(gun.hitscanRange()));
             Vector v = target.toVector().subtract(from.toVector());
-            rayDir = v.lengthSquared() > 1e-6 ? v.normalize() : dir;
+            // the aim point is beside or behind the barrel's tip (a wall or a body right in front of the face): seen from there the
+            // shot would go sideways or backwards - it goes from the eye, straight to what the crosshair is on
+            if (v.dot(dir) <= 0.05) { from = eye.clone(); rayDir = dir; }
+            else rayDir = v.normalize();
         }
         Hit hit = trace(from, rayDir, gun.hitscanRange(), shooter);
         Location end = hit != null ? hit.point : from.clone().add(rayDir.clone().multiply(gun.hitscanRange()));
@@ -144,6 +147,8 @@ public final class Ballistics {
         bu.ammo = ammoCtx;
         bullets.add(bu);
     }
+
+    int live() { return bullets.size(); }
 
     /** Every tick: step the live projectiles. */
     public void tick() {
@@ -186,8 +191,10 @@ public final class Ballistics {
                 if (ve.isCancelled()) return;
                 dmgMult = amount > 0 ? dmgMult * ve.getDamage() / amount : dmgMult;
             }
-            LivingEntity target = owner(hit.entity, shooter);
+            // a part that is no creature itself is damaged through the event above only: the nearest mob is not its owner
+            LivingEntity target = hit.entity instanceof LivingEntity le ? le : vehicleLike(hit.entity) ? null : owner(hit.entity, shooter);
             if (target == null) return;
+            if (target instanceof Player victim && shooter != null && !pvpAllowed(shooter, victim)) return;
             if (vehicleLike(target)) {
                 // a car / machine: plain damage to its health (the vehicle plugin handles destruction), no blood, no zones
                 double amount = gun.damage() * dmgMult * f * plugin.getConfig().getDouble("damage.vehicle-multiplier", 1.0);
@@ -252,7 +259,7 @@ public final class Ballistics {
             if (target instanceof Player victim && !victim.isDead() && plugin.hitAnimations() != null) plugin.hitAnimations().play(victim, zone, hit.point);
         } else if (hit.block != null) {
             World w = hit.block.getWorld();
-            if (isLiquid(hit.block)) {
+            if (isLiquid(hit.block) || !hit.block.getType().isCollidable() && wet(hit.block)) {
                 // a bullet into water / lava: a splash, never a bullet hole (0.37) - a fluid has no surface to hold one
                 w.spawnParticle(Particle.SPLASH, hit.point, 12, 0.12, 0.05, 0.12, 0.1);
                 w.spawnParticle(Particle.BUBBLE, hit.point, 4, 0.08, 0.02, 0.08, 0.02);
@@ -263,6 +270,23 @@ public final class Ballistics {
             w.playSound(hit.point, "minecraft:block.stone.hit", 0.5f, 1.2f);
             crater(hit.block, hit.point, hit.face, hit.dir);
         }
+    }
+
+    /** With {@code bypass-pvp: false} the server's own rules decide (0.45: a quiet hit lowers health directly and never asked them):
+     *  the world's PvP switch and the scoreboard team's friendly fire. */
+    boolean pvpAllowed(Player shooter, Player victim) {
+        if (plugin.getConfig().getBoolean("bypass-pvp", true)) return true;
+        if (!victim.getWorld().getPVP()) return false;
+        org.bukkit.scoreboard.Team t = plugin.getServer().getScoreboardManager().getMainScoreboard().getEntryTeam(shooter.getName());
+        return t == null || t.allowFriendlyFire() || !t.hasEntry(victim.getName());
+    }
+
+    /** Water in any form a block can hold it: a fluid, a waterlogged block, or a plant that only exists under water. */
+    static boolean wet(Block b) {
+        if (isLiquid(b)) return true;
+        Material m = b.getType();
+        if (m == Material.SEAGRASS || m == Material.TALL_SEAGRASS || m == Material.KELP || m == Material.KELP_PLANT) return true;
+        return b.getBlockData() instanceof org.bukkit.block.data.Waterlogged wl && wl.isWaterlogged();
     }
 
     /** Water, lava, a bubble column, or a fluid state the block reports (waterlogged blocks count as solid: they have a shape). */
@@ -365,7 +389,7 @@ public final class Ballistics {
     private static boolean target(Entity e, Player shooter) {
         if (e == shooter || e.isDead()) return false;
         if (e instanceof org.bukkit.entity.Interaction) return !e.getScoreboardTags().contains("firearms_crater");   // BetterModel-style hitboxes
-        if (!(e instanceof LivingEntity le)) return false;
+        if (!(e instanceof LivingEntity le)) return vehicleLike(e);   // boats, minecarts and the hitbox entities of vehicle plugins (0.45)
         if (e instanceof Player p && (p.getGameMode() == org.bukkit.GameMode.SPECTATOR || p.getGameMode() == org.bukkit.GameMode.CREATIVE)) return false;
         if (e instanceof org.bukkit.entity.ArmorStand as && as.isMarker()) return false;
         return !le.isInvulnerable();
@@ -386,13 +410,20 @@ public final class Ballistics {
     /** Cars and other machinery: boats/minecarts, the invisible physics mobs car plugins ride on, anything tagged as a
      *  vehicle part. They are not shot, do not bleed and do not count as "a player was hit". */
     private static boolean vehicleLike(Entity e) {
-        if (e instanceof org.bukkit.entity.Vehicle) return true;
-        if (e instanceof LivingEntity le && !(e instanceof Player) && le.isInvisible()) return true;
-        for (String t : e.getScoreboardTags()) {
-            String l = t.toLowerCase();
-            if (l.contains("car") || l.contains("vehicle") || l.contains("seat") || l.contains("_part") || l.contains("aimlock") || l.startsWith("sbv")) return true;
-        }
+        // a horse, a pig or a camel is a Vehicle to Bukkit, and an invisible mob may just have drunk a potion: creatures count as
+        // machinery only when they are tagged, or invisible, without AI and carrying the vehicle's display (0.45)
+        if (e instanceof org.bukkit.entity.Vehicle && !(e instanceof LivingEntity)) return true;
+        if (e instanceof LivingEntity le && !(e instanceof Player) && le.isInvisible() && !le.hasAI()) return true;
+        for (String t : e.getScoreboardTags()) if (vehicleTag(t)) return true;
         return false;
+    }
+
+    /** A tag a vehicle plugin puts on its entities, by whole words ("sbv_hull", "car", "car_seat_2"): "scarecrow" is no car. */
+    static boolean vehicleTag(String tag) {
+        String l = tag.toLowerCase(java.util.Locale.ROOT);
+        if (l.startsWith("sbv") || l.startsWith("superbvehicles")) return true;
+        for (String w : l.split("[^a-z]+")) if (w.equals("car") || w.equals("cars") || w.equals("vehicle") || w.equals("vehicles") || w.equals("seat") || w.equals("aimlock")) return true;
+        return l.endsWith("_part");
     }
 
     /** Where on the body the bullet landed: head / body / arms / legs - by the height fraction of the hitbox, and (0.38) by
@@ -513,9 +544,7 @@ public final class Ballistics {
         }
         if (!plugin.getConfig().getBoolean("craters.underwater", false)) {
             Block inFront = block.getRelative(face);
-            boolean wet = isLiquid(inFront) || (inFront.getBlockData() instanceof org.bukkit.block.data.Waterlogged wl && wl.isWaterlogged())
-                || (block.getBlockData() instanceof org.bukkit.block.data.Waterlogged bw && bw.isWaterlogged());
-            if (wet) return;
+            if (wet(inFront) || wet(block)) return;
         }
         decal(block, point, face, plugin.getConfig().getString("craters.model", "crater"), (float) plugin.getConfig().getDouble("craters.size", 0.35), plugin.getConfig().getDouble("craters.seconds", 90));
     }

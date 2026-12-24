@@ -200,6 +200,7 @@ public final class BarrierFreeTriggerController implements Listener {
             else if (auto) linger = ahead(want, p);
             else { linger = 0; lastDir.remove(id); lastEyeBlock.remove(id); }
             Map<Location, Integer> mine = cells.get(id);
+            if (mine != null) mine.keySet().removeIf(c -> c.getWorld() != p.getWorld());   // the client dropped the old world with its cells
             if (mine == null) {
                 if (want.isEmpty()) continue;
                 mine = new HashMap<>();

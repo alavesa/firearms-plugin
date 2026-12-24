@@ -1,3 +1,5 @@
+# Every gun may also have its OWN file, plugins/Firearms/guns/<id>.yml, with the same keys at its top level (0.45): a typo in one never
+# touches the others. /firearms gun create <id> <file.bbmodel> writes one from a model; /firearms gun validate checks them all.
 # Guns. The description of every gun shows a 0-10 stat sheet (damage, fire rate, accuracy, recoil, range) scaled to
 # config.yml stats.max - keep the guns spread out on those scales so they feel different.
 #  model          custom_model_data string = the .bbmodel file name in plugins/Firearms/models (without .bbmodel)
@@ -56,8 +58,6 @@
 #                 it is over (0 = the clip's own length, or 0.5 s without a clip)
 #  casing         ejected casing model (default "casing"); "none" = no casings
 #  eject          "right,up,forward" blocks from the eye: where casings pop out
-#  arms           per-gun first-person arms (same layout as config.yml arms:), e.g.
-#                   arms: { right: { pos: [10.5, 1, 11.5], rotation: [-45, 0, 0] }, left: { enabled: true, pos: [5, 3, 4], rotation: [-45, 0, 22.5] } }
 #  SOUNDS         sound keyframes in the .bbmodel (Blockbench "Effects" animator) are exported too: put the .ogg
 #                 files in plugins/Firearms/models/sounds/<effect name>.ogg - they play in sync with the clip.
 #  aim-pose       the rig's AIM state on top of the model's aim clip, the same for every player whatever their /viewmodel:

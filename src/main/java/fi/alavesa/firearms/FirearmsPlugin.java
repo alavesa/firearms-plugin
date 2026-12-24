@@ -27,6 +27,7 @@ public final class FirearmsPlugin extends JavaPlugin {
 
     private HitAnimations hitAnimations;
     PackHost packHost;
+    FirearmsCommand command;
     DisplayRig rig;
     ComposableWeaponAnimator animator;
     PixelBloodManager blood;
@@ -88,23 +89,38 @@ public final class FirearmsPlugin extends JavaPlugin {
     @Override
     public void onEnable() {
         saveDefaultConfig();
-        new File(getDataFolder(), "models").mkdirs();
+        reloadConfig();   // strict (see below): a config.yml with a mistake is reported and never written over
+        new File(getDataFolder(), "models/guns").mkdirs();
+        // 0.45: the shipped config.yml had `locators:` in the middle of `pack:`, so every pack setting after it (viewmodel-shader, host ...)
+        // stood under locators: and was never read. Put them where they belong, once; what is under pack: already is kept.
+        if (!getConfig().getBoolean("config-045", false)) {
+            var loc = getConfig().getConfigurationSection("locators");
+            List<String> moved = new ArrayList<>();
+            if (loc != null) for (String k : new ArrayList<>(loc.getKeys(false))) {
+                if (k.equals("enabled") || !getConfig().contains("locators." + k, true)) continue;
+                if (!getConfig().contains("pack." + k, true)) { getConfig().set("pack." + k, getConfig().get("locators." + k)); moved.add(k); }
+                getConfig().set("locators." + k, null);
+            }
+            if (!moved.isEmpty()) getLogger().info("config.yml: moved from locators: to pack: where the plugin reads them: " + moved);
+            if (!List.of("display", "composite").contains(getConfig().getString("anim.mode", "display").toLowerCase(java.util.Locale.ROOT))) {
+                getLogger().info("config.yml: anim.mode " + getConfig().getString("anim.mode") + " no longer exists - display");
+                getConfig().set("anim.mode", "display");
+            }
+            for (String dead : new String[]{"arms", "arms-default-off", "anim.root-rotation-sign", "anim.root-position-sign"}) getConfig().set(dead, null);
+            getConfig().set("config-045", true);
+            saveConfig();
+            getLogger().info("0.45: static holding pose, exact rotations, one file per gun (plugins/Firearms/guns/) - run /firearms pack to rebuild the pack, then /firearms doctor.");
+        }
         // 0.44: the unconscious state, JoltRagdolls bridge and the 0.40-0.43 blood systems are gone: drop their dead keys once.
         if (!getConfig().getBoolean("blood-044", false)) {
             for (String dead : new String[]{"unconscious", "joltragdolls", "blood.procedural", "blood.styles"}) getConfig().set(dead, null);
             getConfig().set("blood-044", true);
             saveConfig();
         }
-        // 0.7: first-person arms are OFF by default (model hands in the .bbmodel). Flip an existing config once.
-        if (!getConfig().getBoolean("arms-default-off", false)) {
-            getConfig().set("arms.enabled", false);
-            getConfig().set("arms-default-off", true);
-            saveConfig();
-        }
         // 0.27: every gun is drawn by the display rig (anim.mode: display) - the only first person that can follow
         // /viewmodel per player and that the client's post effects (night vision goggles...) reach. Flip an old config once.
         if (!getConfig().getBoolean("display-default", false)) {
-            if (!"baked".equalsIgnoreCase(getConfig().getString("anim.mode", "display"))) getConfig().set("anim.mode", "display");
+            getConfig().set("anim.mode", "display");
             getConfig().set("display-default", true);
             saveConfig();
             getLogger().info("anim.mode set to display (0.27): run /firearms pack to rebuild the pack for the display rig.");
@@ -156,34 +172,33 @@ public final class FirearmsPlugin extends JavaPlugin {
         origins = new WeaponBallisticsOriginSolver(this);
         shields = new Shields(this, registry);
         getServer().getPluginManager().registerEvents(shields, this);
-        getServer().getScheduler().runTaskTimer(this, shields::tick, 1L, 1L);
+        every("shields", 1L, 1L, shields::tick);
         acoustics = new Acoustics(this, registry);
         armor = new BallisticArmorAndHelmetManager(this, registry);
         getServer().getPluginManager().registerEvents(armor, this);
         attachmentMenu = new AttachmentMenu(this, registry);
         getServer().getPluginManager().registerEvents(attachmentMenu, this);
-        if (getServer().getPluginManager().getPlugin("NxGUI") != null) getLogger().info("NxGUI found: the attachment menu (/firearms attachments) uses the server's own dialogs; an NxGUI front end needs its API.");
         shaderTriggers = new PostEffectTriggerController(this, registry);
         getServer().getPluginManager().registerEvents(shaderTriggers, this);
         var shaderLib = rescanShaders(false);
         if (!shaderLib.byId.isEmpty()) getLogger().info("Shadertoy shaders: " + shaderLib.byId.size() + " in plugins/Firearms/shaders/ (" + shaderLib.byId.keySet() + ") - run /firearms pack to put them in the pack.");
-        getServer().getScheduler().runTaskTimer(this, shaderTriggers::tick, 1L, 1L);
+        every("shader triggers", 1L, 1L, shaderTriggers::tick);
         flashlights = new Flashlights(this, registry);
-        getServer().getScheduler().runTaskTimer(this, flashlights::tick, 1L, 1L);
+        every("flashlights", 1L, 1L, flashlights::tick);
         blood = new PixelBloodManager(this);
         blood.start();
         controller = new FireController(this, registry, ballistics, casings);
         getServer().getPluginManager().registerEvents(controller, this);
-        getServer().getScheduler().runTaskTimer(this, casings::tick, 1L, 1L);
+        every("casings", 1L, 1L, casings::tick);
         grenades = new Grenades(this, registry);
         getServer().getPluginManager().registerEvents(grenades, this);
-        getServer().getScheduler().runTaskTimer(this, grenades::tick, 1L, 1L);
-        getServer().getScheduler().runTaskTimer(this, hold::tick, 1L, 1L);
-        getServer().getScheduler().runTaskTimer(this, controller::tick, 1L, 1L);
-        getServer().getScheduler().runTaskTimer(this, rig::tick, 1L, 1L);
-        getServer().getScheduler().runTaskTimer(this, hold::poll, 20L, 5L);
-        getServer().getScheduler().runTaskTimer(this, ballistics::tick, 1L, 1L);
-        FirearmsCommand cmd = new FirearmsCommand(this);
+        every("grenades", 1L, 1L, grenades::tick);
+        every("trigger", 1L, 1L, hold::tick);
+        every("fire controller", 1L, 1L, controller::tick);
+        every("display rig", 1L, 1L, rig::tick);
+        every("trigger poll", 20L, 5L, hold::poll);
+        every("ballistics", 1L, 1L, ballistics::tick);
+        FirearmsCommand cmd = command = new FirearmsCommand(this);
         getCommand("firearms").setExecutor(cmd);
         getCommand("firearms").setTabCompleter(cmd);
         viewmodels = new Viewmodels(this);
@@ -207,7 +222,7 @@ public final class FirearmsPlugin extends JavaPlugin {
         // Probe the item components once the server is fully up (the item-string parser is not usable during enable).
         getServer().getScheduler().runTaskLater(this, () -> {
             Registry.resetComponentProbe();
-            for (GunType g : registry.guns()) { registry.buildGun(g); break; }
+            for (GunType g : registry.guns()) try { registry.buildGun(g); break; } catch (Throwable t) { getLogger().warning("Gun " + g.id() + " cannot be built as an item: " + t); }
             getLogger().info("Components: swing-hide " + (Registry.swingOk ? "OK" : "unsupported") + ", adventure can_break "
                 + (Registry.canBreakOk ? "OK" : "unsupported") + "; packet recoil " + (NmsRecoil.available() ? "OK" : "fallback")
                 + "; display rig " + (NmsDisplay.available() ? "OK" : "unavailable: " + NmsDisplay.problem()));
@@ -239,18 +254,76 @@ public final class FirearmsPlugin extends JavaPlugin {
 
     @Override
     public void onDisable() {
-        if (rig != null) for (org.bukkit.entity.Player p : getServer().getOnlinePlayers()) rig.hide(p);
-        if (shields != null) shields.clearAll();
-        if (flashlights != null) flashlights.clearAll();
-        if (flash != null) flash.clearAll();
-        if (blood != null) blood.shutdown();
-        if (shaderTriggers != null) shaderTriggers.clearAll();
-        if (animator != null) animator.clearAll();
-        if (packHost != null) packHost.stop();
-        if (controller != null) controller.shutdown();
-        if (hold != null) hold.clearAll();
-        if (ballistics != null) ballistics.clearAll();
-        if (casings != null) casings.clearAll();
-        if (grenades != null) grenades.clearAll();
+        // each step on its own: one that fails must not leave the others' entities and client-side blocks behind
+        step("rigs", () -> { if (rig != null) for (org.bukkit.entity.Player p : getServer().getOnlinePlayers()) { rig.hide(p); rig.hideOff(p); } });
+        step("shields", () -> { if (shields != null) shields.clearAll(); });
+        step("flashlights", () -> { if (flashlights != null) flashlights.clearAll(); });
+        step("flash", () -> { if (flash != null) flash.clearAll(); });
+        step("blood", () -> { if (blood != null) blood.shutdown(); });
+        step("shader triggers", () -> { if (shaderTriggers != null) shaderTriggers.clearAll(); });
+        step("animator", () -> { if (animator != null) animator.clearAll(); });
+        step("pack host", () -> { if (packHost != null) packHost.stop(); });
+        step("fire controller", () -> { if (controller != null) controller.shutdown(); });
+        step("trigger", () -> { if (hold != null) hold.clearAll(); });
+        step("ballistics", () -> { if (ballistics != null) ballistics.clearAll(); });
+        step("casings", () -> { if (casings != null) casings.clearAll(); });
+        step("grenades", () -> { if (grenades != null) grenades.clearAll(); });
+    }
+
+    private void step(String name, Runnable r) {
+        try { r.run(); } catch (Throwable t) { getLogger().log(java.util.logging.Level.WARNING, "Shutting down: " + name + " failed", t); }
+    }
+
+    // ------------------------------------------------------------------ guarded tasks (0.45)
+
+    /** A repeating task of the plugin: when it last ran, how often it failed. */
+    static final class Task { final String name; final int period; int lastRun = -1; long failures; String lastError = ""; long lastLog; Task(String name, int period) { this.name = name; this.period = period; } }
+    private final List<Task> tasks = new ArrayList<>();
+    List<Task> tasks() { return tasks; }
+
+    /** Run a manager every `period` ticks. An exception is logged (once a minute at most) and the task goes on: one bad item or player
+     *  never spams the console 20 times a second, and no other manager is touched by it. */
+    void every(String name, long delay, long period, Runnable r) {
+        Task t = new Task(name, (int) period);
+        tasks.add(t);
+        getServer().getScheduler().runTaskTimer(this, () -> {
+            t.lastRun = getServer().getCurrentTick();
+            try { r.run(); }
+            catch (Throwable ex) {
+                t.failures++;
+                t.lastError = String.valueOf(ex);
+                long now = System.currentTimeMillis();
+                if (now - t.lastLog > 60_000) { t.lastLog = now; getLogger().log(java.util.logging.Level.SEVERE, "Task '" + name + "' failed (" + t.failures + " time(s) so far; it keeps running)", ex); }
+            }
+        }, delay, period);
+    }
+
+    // ------------------------------------------------------------------ config.yml is never lost to a typo (0.45)
+
+    private String configProblem;
+    /** What is wrong with config.yml, or null. */
+    public String configProblem() { return configProblem; }
+
+    @Override
+    public void reloadConfig() {
+        File f = new File(getDataFolder(), "config.yml");
+        try {
+            if (f.isFile()) GunFiles.strict(f);
+            configProblem = null;
+        } catch (Exception ex) {
+            boolean first = !configLoaded;
+            configProblem = ex.getMessage();
+            getLogger().severe("[config] " + ex.getMessage() + "  -> " + (first ? "the shipped defaults are used" : "the settings loaded before stay in use") + " and the file is not touched; fix the line and run /fa reload");
+            if (!first) return;
+        }
+        super.reloadConfig();
+        configLoaded = true;
+    }
+    private boolean configLoaded;
+
+    @Override
+    public void saveConfig() {
+        if (configProblem != null) { getLogger().warning("config.yml is not written: it has a mistake (" + configProblem + ")"); return; }
+        super.saveConfig();
     }
 }

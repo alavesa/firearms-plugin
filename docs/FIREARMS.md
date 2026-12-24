@@ -79,13 +79,7 @@ the gun glides onto the sights. A reload started while aiming keeps the aim (the
 sight); a reload started from the hip cannot be aimed through until it is done. On the sights the gun is dead still
 (0.36, `sway.aim-multiplier` 0): no breathing, no walk or run sway; reload and inspect still play.
 
-## 0.44: live pixel blood (the 0.43 unconscious state and every older blood system are gone)
-
-**Removed.** The unconscious / downed state (`UnconsciousStateManager`, `JoltRagdollBridge`, `/fa down|revive`, the `unconscious:` and
-`joltragdolls:` config, the JoltRagdolls softdepend), and every earlier blood system: the 0.35-0.41 tile grid, the 0.42 wall streaks and
-stage models, the 0.43 procedural `ItemDisplay` puddles (`SingleEntityBloodPuddleManager`, `ProceduralBloodPackBuilder`,
-`blood/*` models and items, `textures/blood_base`, `blood.styles`, `blood.procedural`). A lethal hit now goes through the normal Minecraft
-death, nothing intercepts it. Only `PixelBloodManager` is called from the hit pipeline.
+## Live pixel blood (0.44)
 
 **One TextDisplay per puddle, drawn as a live pixel canvas** (`PixelBloodManager`, `PixelBloodPuddle`, `PuddlePlane`,
 `BloodPixelFontPackBuilder`). 1 pixel = 1/16 block. Pixels are added, darkened, merged and erased at runtime; the pack is built once and
@@ -256,7 +250,7 @@ and a shot `sound-suffix` (`_suppressed` plays `<shot>_suppressed` when the pack
 `/firearms attachments` with the gun in hand: a 26.3 dialog with one dropdown per slot (what is mounted + every compatible
 attachment in the inventory) and the loadout's stat preview; Apply moves items between inventory and gun and the rig
 re-attaches at once. **0.40:** six slots (BARREL, GRIP, SIGHT, STOCK, SIDE, AMMO_CONVERSION), per-weapon `allowed-slots`, stock parts (`default-attachments`), rail flashlights, caliber kits - see `ATTACHMENTS_AND_MODELS_GUIDE.md`. **NxGUI:** no NxGUI API exists on this build, so the menu is the server's own dialog; the plugin
-soft-depends on NxGUI and logs when it is present.
+soft-depends on NxGUI, and `/firearms doctor` says when it is present.
 
 **Helmets and SCP:CB vests** (`config.yml helmets:` / `armor:`). Vests give NO extra health any more. A vest covers the
 TORSO only: a bullet into the body zone is stopped when its `ap` (mags.yml ammo) is at most the vest's `class`; the vest
@@ -435,6 +429,10 @@ every 4 ticks while the button is down, and `aim.hold-timeout-ticks` without one
 | `/firearms list` | every gun, magazine, round, vest and grenade id |
 | `/firearms give <id> [amount] [player]` | give an item |
 | `/viewmodel <right> <up> <forward>` | your own gun offset on screen, every gun, -5..5 (sixteenths of a block); `reset`, `show` |
+| `/firearms gun create <id> <file.bbmodel>` | 0.45: write `guns/<id>.yml` from a model in `models/guns/`, build the pack, ready to give (see `ADDING_NEW_GUNS.md`) |
+| `/firearms gun scan` | models in `models/guns/` no gun uses yet |
+| `/firearms gun validate [id|all]` | PASS / WARN / FAIL per gun, with what to do |
+| `/firearms doctor` | 0.45: the state of the whole plugin, eight parts |
 | `/firearms pack` | build the resource pack from `models/` and deliver it |
 | `/firearms check` | build without writing: just the warnings |
 | `/firearms pose <gun> [state] offset|rotate|scale|reset ...` | where the gun sits per display state (first, third, gui, ground, fixed, head) |

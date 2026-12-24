@@ -92,9 +92,6 @@ ballistics:
 bypass-pvp: true
 
 # ---- Getting shot ----
-damage:
-  hurt-animation: false   # false = no red flash / hurt wobble on the victim: health is lowered directly (lethal hits
-                          # still go through the normal damage so the kill is credited). true = vanilla hurt effect.
 # Craters are item displays lit by the block they lie on (no fixed brightness since 0.27, so they are dark in the dark).
 # ---- Blood: live pixel-grid puddles (PixelBloodManager, 0.44) ----
 # Every puddle is ONE axis-aligned TextDisplay drawn with the pack font firearms:blood_pixel: a live 2D pixel canvas where
@@ -125,6 +122,8 @@ blood:
 # Hit zones: multiplier by where the bullet lands on the hitbox (height fraction; 0.38: arms by the sideways offset from
 # the body's centre line). A vest covers the body zone only, a bulletproof helmet the head; arms and legs are bare.
 damage:
+  hurt-animation: false   # false = no red flash / hurt wobble on the victim: health is lowered directly (lethal hits
+                          # still go through the normal damage so the kill is credited). true = vanilla hurt effect.
   vehicle-multiplier: 1.0  # bullets vs cars/machines (their own health; no blood, no hit zones)
   zones:
     head: 3.0
@@ -178,28 +177,11 @@ hands:
                          # from it; off = nothing (the gun shows no hands). Unverified against TaCZ's own convention: try
                          # "shoulder" first and look at the rig.
 
-# ---- (older) generated first-person ARMS - off by default, superseded by hands in the .bbmodel ----
-# One pack for everyone: each arm is built from one tiny quad per skin pixel, each with its own tint index, and the
-# plugin writes the holder's skin colours into the gun's custom_model_data.colors (fetched from the player's
-# profile; Steve colours if the skin can't be fetched, e.g. offline-mode). Only shown in first person.
-# Positions are in MODEL PIXELS of the gun: pos = where the HAND end of the 4x12x4 arm box sits, the arm then
-# extends 12 px "up" its own axis and is rotated about pos (one axis, 22.5 deg steps - a Java model limit).
-# Override per gun in guns.yml with the same `arms:` layout. Also `arms.right.rotation`, `arms.left.rotation`.
-arms:
-  enabled: false         # OFF by default: model the hands in the .bbmodel itself; turn on for skin-coloured arms
-  right: { enabled: true,  pos: [10.5, 1, 11.5], rotation: [-45, 0, 0] }
-  left:  { enabled: false, pos: [5.5, 3, 4],      rotation: [-45, 0, 22.5] }
-
 # ---- First-person position of the gun models ----
 # Where a gun sits = its display transform per display state (Blockbench's Display tab; guns.yml display:). Set it in
 # game per state:  /firearms pose <gun> [first|third|gui|ground|fixed|head] offset <x> <y> <z>  (model pixels: +x =
 # right, +y = up, +z = towards you) | rotate <x> <y> <z> (degrees) | scale <s> | reset;  "~" keeps a value, "~2" adds
 # 2, no state = first. Saved to guns.yml, the pack is rebuilt and sent to everyone. /firearms pose <gun> lists them.
-display:
-  # Minecraft draws every CHARGED crossbow in first person 0.64 blocks to the left and turned 10 degrees (the
-  # vanilla crossbow aiming pose). This folds the exact inverse into the gun models, so the display values mean
-  # the same place they did on the brick base. Turn off if you set your display values with that pose included.
-  crossbow-compensate: true
 
 # ---- Aiming down the sight (HOLD right-click) ----
 # While right-click is held the sight is up: the zoom is a movement-speed modifier (the client scales its field of
@@ -449,19 +431,16 @@ accuracy:
 
 # ---- First-person animations (frames generated from .bbmodel animations by /firearms pack) ----
 anim:
-  # composite (default): every animated group is its own sub-model with an EXACT display transform per frame
-  #   (frames in the pack, 20 per second at most, shown by swapping the held item's model).
-  # display (DEFAULT since 0.27): the first-person gun is a RIG of client-side item_display entities (one per part) riding the player and
-  #   billboarded to the camera; the client interpolates every pose change itself, so the animation is as smooth as
-  #   the player's frame rate, and the pack holds only the part geometry (no frames, tiny pack, no client memory
-  #   problem). Hands with the player's skin work the same way. Trade-offs: the gun is a world entity, so it clips
-  #   into walls you stand against, scales with the FOV setting, shows in F5, and costs one packet per moving part
-  #   per tick. Per gun: guns.yml  anim: { mode: display }. Tune display.rig below. Needs a client to judge.
-  # baked: the older single-model mode (rotations rounded to 22.5 steps).
+  # display (default): the first-person gun is a RIG of client-side item_display entities (one per part) riding the player and
+  #   billboarded to the camera; the client interpolates every pose change itself, so the animation is as smooth as the
+  #   player's frame rate, and the pack holds only the part geometry. The gun stays in its `static` pose while nothing else
+  #   plays; walking, running, crouching and aiming are laid on top of whatever plays and never stop it.
+  # composite: the client's own hand renderer shows frames out of the pack - WITH its walking bob and equip dip and without
+  #   the stances. Only for a single gun that needs it: guns.yml  anim: { mode: composite }.
   mode: display
-  # 0.38: clips named walk / run / idle in the .bbmodel are LOOPS the rig plays on its own: run while sprinting, walk while
-  # moving, idle while standing (a model without an idle clip just breathes). Any other clip interrupts them; they do not
-  # play on the sights. Flashlights and guns alike.
+  # 0.45: a model WITHOUT a static animation may bring its own walk / run / idle animations, which the rig then loops: run
+  # while sprinting, walk while moving, idle while standing. A model with a static animation keeps that pose instead (the
+  # server's own walk / run / crouch motion is laid on it).
   loops: true
   frame-ticks: 1         # ticks between sampled frames (1 = one frame per server tick, the most the client can be shown)
   max-frames: 200        # cap per clip (per gun: guns.yml anim.max-frames); a capped clip is reported by /firearms pack
@@ -491,8 +470,9 @@ anim:
     aim:     [aim, ads, scope, aiming, sight]   # its END pose is the aiming pose (one model, shown client-side)
     aim_in:  [aim_in, ads_in, scope_in]         # recognised and skipped: aiming is not frame-based
     aim_out: [aim_out, ads_out, scope_out]
-    base:    [static_idle, idle, static]        # the BASE pose: layered under the rest model and every frame, never a clip
-                                                # (gun packs hide spare magazines / show the hands with it, scale 0 = hidden)
+    base:    [static_idle, static]              # the HOLDING pose, clip `static`: shown while nothing else plays and under every
+                                                # other animation (gun packs hide spare magazines / show the hands with it, scale 0 =
+                                                # hidden). A model without one uses its idle.
   # Clips that keep EVERY matching animation as a variant played at random (reload, reload_2, reload_3 ...). Name
   # them in the .bbmodel e.g. "reload", "reload fast", "reload_b" - all match the reload keywords.
   random-variants: [reload, inspect]
@@ -501,8 +481,6 @@ anim:
   # Override with explicit lists if a model still animates mirrored:
   # rotation-sign: [-1, -1, 1]
   # position-sign: [-1, 1, 1]
-  root-rotation-sign: [1, 1, 1]   # (baked mode only) extra flips for the whole-gun motion
-  root-position-sign: [1, 1, 1]
 
 # ---- Display rig (anim.mode: display) ----
 # Why the rig is the default: it is the only first person that can follow each player's own /viewmodel offset, and
@@ -510,6 +488,10 @@ anim:
 # AFTER the post effects (night vision goggles via /posteffect, the flashbang...), as an item_display it is part of the
 # world and gets them. Opt a gun out with guns.yml  anim: { mode: composite }  (frames baked into the pack).
 display:
+  # Minecraft draws every CHARGED crossbow in first person 0.64 blocks to the left and turned 10 degrees (the
+  # vanilla crossbow aiming pose). This folds the exact inverse into the gun models, so the display values mean
+  # the same place they did on the brick base. Turn off if you set your display values with that pose included.
+  crossbow-compensate: true
   rig:
     hand: [0.56, -0.52, -0.72]   # where vanilla draws a first-person item, in view space (right, up, back) - do not touch
     offset: [0, 0, 0]            # extra view-space nudge for the whole rig (blocks): right, up, back
@@ -690,13 +672,6 @@ pack:
   viewmodel-shader: true   # 0.36: core/item.vsh override - the rig never behind a wall, no view bobbing on it (glslang-validated).
                            # 0.37: only MARKED vertices are the rig (tint alpha 254, or the hand colour marker written into the
                            # skin colours): blood puddles, ground items and blocks next to the camera are drawn exactly as vanilla
-# ---- Locators (0.37) ----
-# Blockbench locators in the weapon .bbmodel name its reference points: `barrel` (or muzzle, muzzle_point...) is where
-# shots, the tracer and the flash light leave; `shell_eject` (or ejection_port, shell, eject, casing...) is where the brass
-# pops out. An empty bone of that name works too (gun packs made for other systems). Both are carried through the rig's
-# live pose every shot; /firearms rig lists them. Without one guns.yml muzzle: / eject: are used.
-locators:
-  enabled: true
   include-hidden-cubes: false   # cubes hidden in Blockbench (eye icon) are left out and reported; true keeps them
   # CLIENT MEMORY. The client bakes the geometry of a part again for every pose it appears in, so a pack costs every
   # player roughly cubes x faces x frames x 200 bytes of RAM - three TaCZ guns were 6 million quads, over 1 GB, which
@@ -743,3 +718,11 @@ locators:
   # metadata") and nothing of it applies - that was the invisible-guns bug of 0.27-0.29. Values below 65 are raised to 97.
   min-format: 97
   max-format: 999
+
+# ---- Locators (0.37) ----
+# Blockbench locators in the weapon .bbmodel name its reference points: `barrel` (or muzzle, muzzle_point...) is where
+# shots, the tracer and the flash light leave; `shell_eject` (or ejection_port, shell, eject, casing...) is where the brass
+# pops out. An empty bone of that name works too (gun packs made for other systems). Both are carried through the rig's
+# live pose every shot; /firearms rig lists them. Without one guns.yml muzzle: / eject: are used.
+locators:
+  enabled: true

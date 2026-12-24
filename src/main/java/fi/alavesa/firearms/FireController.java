@@ -120,6 +120,7 @@ public final class FireController implements Listener {
             }
             return;
         }
+        if ((left || right) && lost(p, item)) { event.setCancelled(true); return; }
         MagType mag = registry.magOf(item);
         if (mag != null && right) {
             event.setCancelled(true);
@@ -497,14 +498,6 @@ public final class FireController implements Listener {
         return have;
     }
 
-    /** 0.43: the player collapsed - drop whatever they were doing with the gun (reload, clip, sights, held trigger). */
-    public void downed(Player p) {
-        UUID id = p.getUniqueId();
-        cancelReload(p); cancelClip(p);
-        aiming.remove(id); forcedAim.remove(id); aimSeen.remove(id);
-        if (plugin.trigger() != null) plugin.trigger().forget(id);
-    }
-
     public void cancelReload(Player p) {
         UUID id = p.getUniqueId();
         BukkitTask t = reloadTask.remove(id);
@@ -635,11 +628,14 @@ public final class FireController implements Listener {
 
     @EventHandler
     public void onQuit(PlayerQuitEvent event) {
-        plugin.rig().hide(event.getPlayer());
+        lostTold.remove(event.getPlayer().getUniqueId());
         cancelReload(event.getPlayer());
         exitAim(event.getPlayer(), null, null, false);
         cancelClip(event.getPlayer());
+        plugin.rig().hide(event.getPlayer());
         UUID id = event.getPlayer().getUniqueId();
+        plugin.rig().forget(id);
+        slowStamp.remove(id); lastPos.remove(id); forcedAim.remove(id); aiming.remove(id);
         nextShotAt.remove(id); lastSwing.remove(id); lastShotTick.remove(id); drawUntil.remove(id); aimSeen.remove(id);
         lastSwingTick.remove(id); rhythmPrevTap.remove(id); rhythmActive.remove(id); recoilQueue.remove(id);
         if (plugin.animator() != null) plugin.animator().forget(id);
@@ -677,11 +673,39 @@ public final class FireController implements Listener {
         return m <= 0 ? 1.0 : Math.max(0, Math.min(1, p.getHealth() / m));
     }
 
+    /** One player's trouble (a broken item, a gun whose model fails) is theirs alone: the others' guns go on. Reported once a minute. */
+    private void guarded(Player p, Runnable r) {
+        try { r.run(); }
+        catch (Throwable t) {
+            failures++;
+            long now = System.currentTimeMillis();
+            if (now - failLogged < 60_000) return;
+            failLogged = now;
+            plugin.getLogger().log(java.util.logging.Level.SEVERE, "Fire controller failed for " + p.getName() + " (item " + p.getInventory().getItemInMainHand().getType() + ", gun " + registry.gunOf(p.getInventory().getItemInMainHand()) + ")", t);
+        }
+    }
+    private long failures, failLogged;
+    long failures() { return failures; }
+
+    // ------------------------------------------------------------------ guns that no longer exist (0.45)
+
+    private final Set<UUID> lostTold = ConcurrentHashMap.newKeySet();
+    /** The stack of a deleted gun is a charged crossbow: it must not start shooting arrows. True = it is one (and the player knows). */
+    private boolean lost(org.bukkit.entity.LivingEntity who, ItemStack it) {
+        String id = registry.lostGun(it);
+        if (id == null) return false;
+        if (who instanceof Player p && lostTold.add(p.getUniqueId())) {
+            p.sendMessage(Component.text("This gun ('" + id + "') no longer exists on this server; it does nothing.", NamedTextColor.GRAY));
+            plugin.getServer().getScheduler().runTaskLater(plugin, () -> lostTold.remove(p.getUniqueId()), 200L);
+        }
+        return true;
+    }
+
     /** Every tick: release the sight when the right-click stream stopped; keep the client-side aim pose fresh. */
     public void tick() {
         int now = plugin.getServer().getCurrentTick();
         tickRecoil();
-        for (Player pl : plugin.getServer().getOnlinePlayers()) {
+        for (Player pl : plugin.getServer().getOnlinePlayers()) guarded(pl, () -> {
             GunType held = registry.rigGunOf(pl.getInventory().getItemInMainHand());   // 0.41: a shield alone in the main hand is a rig too
             if (held != null) lastPos.put(pl.getUniqueId(), pl.getLocation().toVector()); else lastPos.remove(pl.getUniqueId());
             // 0.43: the third-person crossbow pose needs the dummy bolt: whatever discharged it (a vanilla use, a copied stack, another
@@ -691,15 +715,15 @@ public final class FireController implements Listener {
                 if (registry.ensureCharged(mh)) pl.getInventory().setItemInMainHand(mh);
                 if (registry.ensureCharged(oh)) pl.getInventory().setItemInOffHand(oh);
             }
-            if (held != null && registry.displayMode(held.model()) && !plugin.rig().showing(pl)) plugin.rig().show(pl, held, pl.getInventory().getItemInMainHand());   // given / joined holding it (0.43: not while downed; it comes back by itself after waking)
-        }
+            if (held != null && registry.displayMode(held.model()) && !plugin.rig().showing(pl)) plugin.rig().show(pl, held, pl.getInventory().getItemInMainHand());   // given / joined holding it 
+        });
         // The held trigger: an AUTO gun keeps firing at its rate while the trigger state machine reads held - through the
         // one-tick gaps between envelope cells and a lagging swing or two (momentum), never past an ABORT for long.
         if (plugin.trigger() != null) for (Player p : plugin.getServer().getOnlinePlayers()) {
             ItemStack item = p.getInventory().getItemInMainHand();
             GunType gun = registry.gunOf(item);
             if (gun == null || gun.rhythm() || !registry.isAuto(item, gun)) continue;
-            if (plugin.trigger().held(p)) fire(p, gun, item);
+            if (plugin.trigger().held(p)) guarded(p, () -> fire(p, gun, item));
         }
         // Rhythm guns: keep firing while taps keep arriving inside the window (the cadence stands in for a held button).
         int window = Math.max(1, plugin.getConfig().getInt("hold.rhythm-window-ticks", 6));
@@ -709,7 +733,7 @@ public final class FireController implements Listener {
             ItemStack item = p == null ? null : p.getInventory().getItemInMainHand();
             GunType gun = registry.gunOf(item);
             if (p == null || gun == null || !gun.rhythm() || !registry.isAuto(item, gun) || ls == null || now - ls > window) { rhythmActive.remove(id); rhythmPrevTap.remove(id); continue; }
-            fire(p, gun, item);
+            guarded(p, () -> fire(p, gun, item));
         }
         int timeout = plugin.getConfig().getInt("aim.hold-timeout-ticks", 7);
         for (UUID id : new ArrayList<>(aiming)) {
@@ -872,6 +896,7 @@ public final class FireController implements Listener {
     /** The gun is a charged crossbow for its pose only: it must never actually loose the bolt. */
     @EventHandler(ignoreCancelled = true)
     public void onBowShoot(org.bukkit.event.entity.EntityShootBowEvent event) {
+        if (lost(event.getEntity(), event.getBow())) { event.setCancelled(true); return; }
         if (registry.gunOf(event.getBow()) == null) return;
         event.setCancelled(true);
         if (event.getEntity() instanceof Player p) recharge(p);   // 0.40: the vanilla use discharged it - put the dummy bolt back
@@ -891,6 +916,7 @@ public final class FireController implements Listener {
 
     @EventHandler(ignoreCancelled = true)
     public void onCrossbowLoad(io.papermc.paper.event.entity.EntityLoadCrossbowEvent event) {
+        if (lost(event.getEntity(), event.getCrossbow())) { event.setCancelled(true); return; }
         if (registry.gunOf(event.getCrossbow()) == null) return;
         event.setCancelled(true);
         if (event.getEntity() instanceof Player p) recharge(p);

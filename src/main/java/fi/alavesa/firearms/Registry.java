@@ -15,6 +15,8 @@ import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.persistence.PersistentDataType;
 
 import java.io.File;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -84,197 +86,225 @@ public final class Registry {
 
     // ------------------------------------------------------------------ loading
 
+    /** One gun out of its yml section. Throws with a readable reason when it cannot be used; a bad number is reported and replaced. */
+    private GunType parseGun(String key, ConfigurationSection s, String where) {
+        if (!GunFiles.ID.matcher(key).matches()) throw new IllegalArgumentException("'" + key + "' is not a usable gun id (a-z, 0-9, _ and - only)");
+        Num n = new Num(s, where + ": " + key);
+        String mag = s.getString("mag", "none");
+        if (s.contains("model") && String.valueOf(s.get("model")).isBlank()) throw new IllegalArgumentException("model: is empty");
+        return new GunType(key,
+            s.getString("name", key),
+            s.getString("model", key),
+            n.get("weight", 1.0, 0, 1000),
+            s.getString("fire-mode", "semi").trim().toLowerCase().startsWith("auto"),
+            s.getString("fire-mode", "semi").toLowerCase().contains("semi") && s.getString("fire-mode", "semi").toLowerCase().contains("auto"),
+            n.get("fire-rate", 5.0, 0.05, 20),
+            n.get("damage", 4.0, 0, 10000),
+            (int) n.get("magazine", 10, 1, 100000),
+            mag == null ? "" : mag.toLowerCase(),
+            s.getString("ammo", "").toLowerCase(),
+            s.getBoolean("pump-action", false),
+            n.get("reload-seconds", 1.5, 0.05, 600),
+            n.get("hitscan-range", 10.0, 0, 1000),
+            n.get("range", 60.0, 1, 2000),
+            n.get("speed", 4.0, 0.05, 200),
+            n.get("accuracy", 1.5, 0, 180),
+            n.get("aim-accuracy", 0.5, 0, 180),
+            n.get("recoil", 2.0, 0, 90),
+            n.get("h-recoil", 0.8, 0, 90),
+            n.get("falloff-min", 0.4, 0, 1),
+            (int) n.get("pellets", 1, 1, 200),
+            s.getString("sound", "minecraft:block.anvil.land"),
+            (float) n.get("pitch", 1.6, 0, 2),
+            triple(s.getString("muzzle", "0.35,-0.22,0.7"), new double[]{0.35, -0.22, 0.7}),
+            s.contains("flash") ? triple(s.getString("flash", ""), null) : null,
+            s.getConfigurationSection("display"),
+            s.getString("casing", "casing").toLowerCase(),
+            triple(s.getString("eject", "0.25,-0.15,0.4"), new double[]{0.25, -0.15, 0.4}),
+            s.getConfigurationSection("arms"),
+            n.get("drop-start", s.getDouble("hitscan-range", 10.0) * 3, 0, 100000),
+            n.get("drop", plugin.getConfig().getDouble("ballistics.projectile-gravity", 0.03), 0, 10),
+            s.getConfigurationSection("anim-names"),
+            s.getConfigurationSection("anim"),
+            s.getString("reload-sound", ""), s.getString("equip-sound", ""), s.getString("empty-sound", ""),
+            n.get("equip-seconds", 0, 0, 600),
+            s.getStringList("hide-groups"),
+            s.getStringList("skip-animations"),
+            n.get("knockback", plugin.getConfig().getDouble("knockback.default", 0.08), 0, 10),
+            s.getString("fire-detect", "hold").trim().toLowerCase(),
+            n.get("shake", 0, 0, 90),
+            s.getConfigurationSection("aim-pose"),
+            swaySection(s),
+            s.getString("kind", "gun").trim().toLowerCase(),
+            s.getConfigurationSection("light"));
+    }
+
+    /** Numbers out of a section: something that is no number, or is outside what the plugin can work with, is reported. */
+    private final class Num {
+        private final ConfigurationSection s; private final String where;
+        Num(ConfigurationSection s, String where) { this.s = s; this.where = where; }
+        double get(String key, double def, double min, double max) {
+            if (!s.contains(key)) return def;
+            Object raw = s.get(key);
+            double v;
+            if (raw instanceof Number x) v = x.doubleValue();
+            else try { v = Double.parseDouble(String.valueOf(raw).trim().replace(',', '.')); }
+            catch (NumberFormatException ex) { problem(where + " " + key + ": '" + raw + "' is not a number - " + def + " used"); return def; }
+            if (!Double.isFinite(v)) { problem(where + " " + key + ": " + raw + " cannot be used - " + def + " used"); return def; }
+            if (v < min || v > max) { double c = Math.max(min, Math.min(max, v)); problem(where + " " + key + ": " + raw + " is outside " + min + " .. " + max + " - " + c + " used"); return c; }
+            return v;
+        }
+    }
+
+    // ---- 0.45: one broken file or entry never takes anything else down
+
+    private final List<String> problems = new ArrayList<>();
+    private final Map<String, YamlConfiguration> lastGood = new HashMap<>();
+    /** gun id -> the file it was read from ("guns.yml", "guns/m4a1.yml"). */
+    private final Map<String, String> gunSource = new HashMap<>();
+    /** What was wrong with the yml files at the last load. */
+    public List<String> problems() { return List.copyOf(problems); }
+    public String sourceOf(String gun) { return gunSource.get(gun); }
+    private void problem(String text) { problems.add(text); plugin.getLogger().severe("[config] " + text); }
+
+    /** A yml of the plugin folder (written from the jar when missing). One with a YAML mistake is reported, left untouched on disk, and its
+     *  last readable state stays in use. */
+    private YamlConfiguration yaml(File f, String resource) {
+        if (resource != null && !f.exists()) plugin.saveResource(resource, false);
+        if (!f.exists()) return new YamlConfiguration();
+        String key = f.getPath();
+        try { YamlConfiguration y = GunFiles.strict(f); lastGood.put(key, y); return y; }
+        catch (Exception ex) {
+            YamlConfiguration old = lastGood.get(key);
+            problem((ex instanceof java.io.IOException ? ex.getMessage() : f.getName() + ": " + ex) + (old != null ? "  -> its last readable version stays in use" : "  -> nothing in it is loaded") + "; fix the line and run /fa reload");
+            return old != null ? old : new YamlConfiguration();
+        }
+    }
+
+    /** Every entry of a section on its own: one that cannot be read is reported and skipped, the rest load. */
+    private void each(String file, ConfigurationSection root, java.util.function.BiConsumer<String, ConfigurationSection> parse) {
+        if (root == null) return;
+        for (String id : root.getKeys(false)) {
+            ConfigurationSection s = root.getConfigurationSection(id);
+            if (s == null) { problem(file + ": '" + id + "' has no settings under it (check the indentation) - skipped"); continue; }
+            try { parse.accept(id.toLowerCase(java.util.Locale.ROOT), s); }
+            catch (Throwable t) { problem(file + ": '" + id + "' skipped - " + (t.getMessage() == null ? t.toString() : t.getMessage())); }
+        }
+    }
+
+    private void addGun(String key, ConfigurationSection s, String where) {
+        GunType g = parseGun(key, s, where);
+        if (guns.containsKey(key)) {
+            String before = gunSource.get(key);
+            if (where.equals("guns.yml") || !"guns.yml".equals(before)) { problem(where + ": gun '" + key + "' is already defined in " + before + " - this one is ignored"); return; }
+        }
+        guns.put(key, g); gunCfg.put(key, s); gunSource.put(key, where);
+    }
+
+    private GrenadeType parseGrenade(String key, ConfigurationSection s) {
+        return new GrenadeType(key, s.getString("name", key), s.getString("model", "grenade_" + key),
+            s.getString("kind", "frag").toLowerCase(), s.getDouble("fuse", 3), s.getBoolean("cook", false), s.getDouble("radius", 4),
+            s.getDouble("damage", 12), s.getDouble("duration", 10), s.getDouble("speed", 1.2));
+    }
+
     public void load() {
-        guns.clear(); gunCfg.clear(); mags.clear(); ammo.clear(); anims.clear(); frameStarts.clear(); clipLengths.clear(); displayModels.clear(); vests.clear(); animSounds.clear(); grenades.clear(); clipNames.clear(); skinClassic.clear(); skinSlim.clear(); shields.clear(); shieldGuns.clear();
-        // 0.38: attachments.yml
-        attachments.clear(); attachmentCfg.clear(); attachSnap.clear(); attachBarrel.clear();
-        File atf = new File(plugin.getDataFolder(), "attachments.yml");
-        if (!atf.exists()) plugin.saveResource("attachments.yml", false);
-        if (!plugin.getConfig().getBoolean("merged-040", false)) mergeDefaults(atf, "attachments.yml", "attachments", List.of("rail_flashlight", "conv_45acp", "conv_57x28"));   // 0.40 (flag set below)
-        ConfigurationSection ats = YamlConfiguration.loadConfiguration(atf).getConfigurationSection("attachments");
-        if (ats != null) for (String id : ats.getKeys(false)) {
-            ConfigurationSection s = ats.getConfigurationSection(id);
-            if (s == null) continue;
-            String key = id.toLowerCase();
+        File data = plugin.getDataFolder();
+        problems.clear();
+        guns.clear(); gunCfg.clear(); gunSource.clear(); mags.clear(); ammo.clear(); anims.clear(); frameStarts.clear(); clipLengths.clear(); displayModels.clear(); vests.clear(); animSounds.clear(); grenades.clear(); clipNames.clear(); skinClassic.clear(); skinSlim.clear(); shields.clear(); shieldGuns.clear();
+        attachments.clear(); attachmentCfg.clear(); attachSnap.clear(); attachBarrel.clear(); helmets.clear(); casingFromModel.clear();
+        File atf = new File(data, "attachments.yml"), shf = new File(data, "shields.yml"), grf = new File(data, "grenades.yml"), gf = new File(data, "guns.yml"), mf = new File(data, "mags.yml");
+        for (File f : new File[]{atf, shf, grf, gf, mf}) if (!f.exists()) plugin.saveResource(f.getName(), false);
+        GunFiles.dir(data).mkdirs();
+        // The entries new versions brought are appended ONCE to existing files (never anything the server removed on purpose).
+        mergeOnce("merged-027", () -> mergeDefaults(gf, "guns.yml", "guns", List.of("experimental")) & mergeDefaults(grf, "grenades.yml", "grenades", List.of("flashbang")));
+        mergeOnce("merged-038", () -> mergeDefaults(gf, "guns.yml", "guns", List.of("flashlight")));
+        mergeOnce("merged-040", () -> mergeDefaults(atf, "attachments.yml", "attachments", List.of("rail_flashlight", "conv_45acp", "conv_57x28"))
+            & mergeDefaults(mf, "mags.yml", "ammo", List.of("round_45acp", "round_57x28")) & mergeDefaults(mf, "mags.yml", "mags", List.of("mag_45acp", "mag_57x28")));
+
+        each("attachments.yml", yaml(atf, null).getConfigurationSection("attachments"), (key, s) -> {
             WeaponBallisticsOriginSolver.Role slot = WeaponBallisticsOriginSolver.Role.mountOf(s.getString("slot", "sight"));
-            if (slot == null) { plugin.getLogger().warning("attachments.yml: " + id + " has an unknown slot '" + s.getString("slot") + "' (barrel / grip / sight / stock / side / ammo_conversion) - skipped"); continue; }
+            if (slot == null) throw new IllegalArgumentException("unknown slot '" + s.getString("slot") + "' (barrel / grip / sight / stock / side / ammo_conversion)");
             java.util.Set<String> fits = new java.util.HashSet<>();
             for (String f : s.getStringList("fits")) fits.add(f.trim().toLowerCase());
             if (fits.isEmpty()) fits.add("*");
             attachmentCfg.put(key, s);
-            attachments.put(key, new AttachmentType(key, s.getString("name", id), s.getString("model", "attachments/" + key).toLowerCase(), slot, fits,
+            attachments.put(key, new AttachmentType(key, s.getString("name", key), s.getString("model", "attachments/" + key).toLowerCase(), slot, fits,
                 s.getConfigurationSection("stats"), s.getConfigurationSection("light"), s.getConfigurationSection("caliber"), s.getBoolean("default", false)));
-        }
-        // 0.38: shields.yml
-        File shf = new File(plugin.getDataFolder(), "shields.yml");
-        if (!shf.exists()) plugin.saveResource("shields.yml", false);
-        ConfigurationSection shs = YamlConfiguration.loadConfiguration(shf).getConfigurationSection("shields");
-        if (shs != null) for (String id : shs.getKeys(false)) {
-            ConfigurationSection s = shs.getConfigurationSection(id);
-            if (s == null) continue;
-            String key = id.toLowerCase();
+        });
+        each("shields.yml", yaml(shf, null).getConfigurationSection("shields"), (key, s) -> {
             double cov = Math.max(5, Math.min(180, s.getDouble("coverage-degrees", 70)));
-            ShieldType sh = new ShieldType(key, s.getString("name", id), s.getString("model", "shields/" + key).toLowerCase(), Math.max(1, s.getInt("durability", 60)),
+            ShieldType sh = new ShieldType(key, s.getString("name", key), s.getString("model", "shields/" + key).toLowerCase(), Math.max(1, s.getInt("durability", 60)),
                 cov, Math.max(cov, Math.min(180, s.getDouble("coverage-alone-degrees", Math.min(180, cov * 1.5)))), s.getBoolean("block-melee", true), s.getBoolean("block-projectiles", true),
                 Math.max(0, Math.min(1, s.getDouble("damage-through", 0))), Math.max(0, s.getDouble("weight", 4)), Math.max(0, s.getDouble("equip-seconds", 0.6)), s);
+            GunType rig = shieldGunType(sh, s);
             shields.put(key, sh);
-            shieldGuns.put(key, shieldGunType(sh, s));
-        }
-        File grf = new File(plugin.getDataFolder(), "grenades.yml");
-        if (!grf.exists()) plugin.saveResource("grenades.yml", false);
-        ConfigurationSection grs = YamlConfiguration.loadConfiguration(grf).getConfigurationSection("grenades");
-        if (grs != null) for (String id : grs.getKeys(false)) {
-            ConfigurationSection s = grs.getConfigurationSection(id);
-            if (s == null) continue;
-            grenades.put(id.toLowerCase(), new GrenadeType(id.toLowerCase(), s.getString("name", id), s.getString("model", "grenade_" + id.toLowerCase()),
-                s.getString("kind", "frag").toLowerCase(), s.getDouble("fuse", 3), s.getBoolean("cook", false), s.getDouble("radius", 4),
-                s.getDouble("damage", 12), s.getDouble("duration", 10), s.getDouble("speed", 1.2)));
-        }
-        ConfigurationSection vs = plugin.getConfig().getConfigurationSection("armor");
-        if (vs != null) for (String id : vs.getKeys(false)) {
-            ConfigurationSection s = vs.getConfigurationSection(id);
-            if (s == null) continue;
+            shieldGuns.put(key, rig);
+        });
+        each("grenades.yml", yaml(grf, null).getConfigurationSection("grenades"), (key, s) -> grenades.put(key, parseGrenade(key, s)));
+        double pen = plugin.getConfig().getDouble("armor-rules.penetrated-mitigation", 0.4);
+        each("config.yml armor", plugin.getConfig().getConfigurationSection("armor"), (key, s) -> {
             int color = 0x8A8A8A;
-            try { color = Integer.parseInt(s.getString("color", "8A8A8A").replace("#", ""), 16); } catch (NumberFormatException ignored) { }
+            try { color = Integer.parseInt(s.getString("color", "8A8A8A").replace("#", ""), 16); }
+            catch (NumberFormatException ex) { problem("config.yml armor: " + key + " color '" + s.getString("color") + "' is not RRGGBB - grey used"); }
             // 0.38: shots / class / mitigation; the old hearts / absorb / absorb-hearts keys are ignored (an old vest with
             // absorb-hearts and no shots gets shots = 5)
-            vests.put(id.toLowerCase(), new ArmorType(id.toLowerCase(), s.getString("name", id), s.getString("model", id.toLowerCase()),
+            vests.put(key, new ArmorType(key, s.getString("name", key), s.getString("model", key),
                 Math.max(1, s.getInt("shots", 5)), Math.max(0, s.getDouble("class", 1)), Math.max(0, Math.min(1, s.getDouble("mitigation", 1.0))),
-                Math.max(0, Math.min(1, s.getDouble("penetrated-mitigation", plugin.getConfig().getDouble("armor-rules.penetrated-mitigation", 0.4)))), color));
-        }
-        helmets.clear();
-        ConfigurationSection hs = plugin.getConfig().getConfigurationSection("helmets");
-        if (hs != null) for (String id : hs.getKeys(false)) {
-            ConfigurationSection s = hs.getConfigurationSection(id);
-            if (s == null) continue;
-            helmets.put(id.toLowerCase(), new HelmetType(id.toLowerCase(), s.getString("name", id), s.getString("model", "helmets/" + id.toLowerCase()).toLowerCase(),
+                Math.max(0, Math.min(1, s.getDouble("penetrated-mitigation", pen))), color));
+        });
+        each("config.yml helmets", plugin.getConfig().getConfigurationSection("helmets"), (key, s) ->
+            helmets.put(key, new HelmetType(key, s.getString("name", key), s.getString("model", "helmets/" + key).toLowerCase(),
                 s.getBoolean("bulletproof", true), Math.max(0, s.getDouble("class", 1)), Math.max(1, s.getInt("shots", 4)),
-                Math.max(0, Math.min(1, s.getDouble("mitigation", 0.85))), Math.max(0, Math.min(1, s.getDouble("penetrated-mitigation", plugin.getConfig().getDouble("armor-rules.penetrated-mitigation", 0.4)))),
-                Math.max(0, Math.min(1, s.getDouble("protection", 0.2)))));
-        }
-        File gf = new File(plugin.getDataFolder(), "guns.yml");
-        File mf = new File(plugin.getDataFolder(), "mags.yml");
-        if (!gf.exists()) plugin.saveResource("guns.yml", false);
-        if (!mf.exists()) plugin.saveResource("mags.yml", false);
-        // 0.27 added the experimental gun and the flashbang: append them ONCE to existing files (never anything the
-        // server removed on purpose), so the update can be tried without editing yml by hand.
-        if (!plugin.getConfig().getBoolean("merged-027", false)) {
-            mergeDefaults(gf, "guns.yml", "guns", List.of("experimental"));
-            mergeDefaults(grf, "grenades.yml", "grenades", List.of("flashbang"));
-            plugin.getConfig().set("merged-027", true);
-            plugin.saveConfig();
-            ConfigurationSection again = YamlConfiguration.loadConfiguration(grf).getConfigurationSection("grenades");
-            if (again != null) for (String id : again.getKeys(false)) {
-                ConfigurationSection s = again.getConfigurationSection(id);
-                if (s == null || grenades.containsKey(id.toLowerCase())) continue;
-                grenades.put(id.toLowerCase(), new GrenadeType(id.toLowerCase(), s.getString("name", id), s.getString("model", "grenade_" + id.toLowerCase()),
-                    s.getString("kind", "frag").toLowerCase(), s.getDouble("fuse", 3), s.getBoolean("cook", false), s.getDouble("radius", 4),
-                    s.getDouble("damage", 12), s.getDouble("duration", 10), s.getDouble("speed", 1.2)));
-            }
-        }
-        if (!plugin.getConfig().getBoolean("merged-038", false)) {   // 0.38: the flashlight example
-            mergeDefaults(gf, "guns.yml", "guns", List.of("flashlight"));
-            plugin.getConfig().set("merged-038", true);
-            plugin.saveConfig();
-        }
-        if (!plugin.getConfig().getBoolean("merged-040", false)) {   // 0.40: the new calibers (attachments were merged above)
-            mergeDefaults(mf, "mags.yml", "ammo", List.of("round_45acp", "round_57x28"));
-            mergeDefaults(mf, "mags.yml", "mags", List.of("mag_45acp", "mag_57x28"));
-            plugin.getConfig().set("merged-040", true);
-            plugin.saveConfig();
-        }
-        YamlConfiguration g = YamlConfiguration.loadConfiguration(gf);
-        YamlConfiguration m = YamlConfiguration.loadConfiguration(mf);
+                Math.max(0, Math.min(1, s.getDouble("mitigation", 0.85))), Math.max(0, Math.min(1, s.getDouble("penetrated-mitigation", pen))),
+                Math.max(0, Math.min(1, s.getDouble("protection", 0.2))))));
+        YamlConfiguration m = yaml(mf, null);
+        each("mags.yml ammo", m.getConfigurationSection("ammo"), (key, s) -> ammo.put(key, new AmmoType(key, s.getString("name", key),
+            s.getString("model", key), Math.max(1, Math.min(99, s.getInt("stack", 64))), Math.max(0.1, s.getDouble("ap", 1.0)))));
+        each("mags.yml mags", m.getConfigurationSection("mags"), (key, s) -> mags.put(key, new MagType(key, s.getString("name", key),
+            s.getString("ammo", "").toLowerCase(), Math.max(1, s.getInt("capacity", 30)), s.getString("model", key))));
 
-        ConfigurationSection as = m.getConfigurationSection("ammo");
-        if (as != null) for (String id : as.getKeys(false)) {
-            ConfigurationSection s = as.getConfigurationSection(id);
-            if (s == null) continue;
-            ammo.put(id.toLowerCase(), new AmmoType(id.toLowerCase(), s.getString("name", id),
-                s.getString("model", id.toLowerCase()), Math.max(1, Math.min(99, s.getInt("stack", 64))), Math.max(0.1, s.getDouble("ap", 1.0))));
-        }
-        ConfigurationSection ms = m.getConfigurationSection("mags");
-        if (ms != null) for (String id : ms.getKeys(false)) {
-            ConfigurationSection s = ms.getConfigurationSection(id);
-            if (s == null) continue;
-            mags.put(id.toLowerCase(), new MagType(id.toLowerCase(), s.getString("name", id),
-                s.getString("ammo", "").toLowerCase(), Math.max(1, s.getInt("capacity", 30)),
-                s.getString("model", id.toLowerCase())));
-        }
-        ConfigurationSection gs = g.getConfigurationSection("guns");
-        if (gs != null) for (String id : gs.getKeys(false)) {
-            ConfigurationSection s = gs.getConfigurationSection(id);
-            if (s == null) continue;
-            String key = id.toLowerCase();
-            String mag = s.getString("mag", "none");
-            gunCfg.put(key, s);
-            guns.put(key, new GunType(key,
-                s.getString("name", id),
-                s.getString("model", key),
-                s.getDouble("weight", 1.0),
-                s.getString("fire-mode", "semi").trim().toLowerCase().startsWith("auto"),
-                s.getString("fire-mode", "semi").toLowerCase().contains("semi") && s.getString("fire-mode", "semi").toLowerCase().contains("auto"),
-                s.getDouble("fire-rate", 5.0),
-                s.getDouble("damage", 4.0),
-                Math.max(1, s.getInt("magazine", 10)),
-                mag == null ? "" : mag.toLowerCase(),
-                s.getString("ammo", "").toLowerCase(),
-                s.getBoolean("pump-action", false),
-                s.getDouble("reload-seconds", 1.5),
-                s.getDouble("hitscan-range", 10.0),
-                s.getDouble("range", 60.0),
-                s.getDouble("speed", 4.0),
-                s.getDouble("accuracy", 1.5),
-                s.getDouble("aim-accuracy", 0.5),
-                s.getDouble("recoil", 2.0),
-                s.getDouble("h-recoil", 0.8),
-                s.getDouble("falloff-min", 0.4),
-                Math.max(1, s.getInt("pellets", 1)),
-                s.getString("sound", "minecraft:block.anvil.land"),
-                (float) s.getDouble("pitch", 1.6),
-                triple(s.getString("muzzle", "0.35,-0.22,0.7"), new double[]{0.35, -0.22, 0.7}),
-                s.contains("flash") ? triple(s.getString("flash", ""), null) : null,
-                s.getConfigurationSection("display"),
-                s.getString("casing", "casing").toLowerCase(),
-                triple(s.getString("eject", "0.25,-0.15,0.4"), new double[]{0.25, -0.15, 0.4}),
-                s.getConfigurationSection("arms"),
-                s.getDouble("drop-start", s.getDouble("hitscan-range", 10.0) * 3),
-                s.getDouble("drop", plugin.getConfig().getDouble("ballistics.projectile-gravity", 0.03)),
-                s.getConfigurationSection("anim-names"),
-                s.getConfigurationSection("anim"),
-                s.getString("reload-sound", ""), s.getString("equip-sound", ""), s.getString("empty-sound", ""),
-                s.getDouble("equip-seconds", 0),
-                s.getStringList("hide-groups"),
-                s.getStringList("skip-animations"),
-                s.getDouble("knockback", plugin.getConfig().getDouble("knockback.default", 0.08)),
-                s.getString("fire-detect", "hold").trim().toLowerCase(),
-                Math.max(0, s.getDouble("shake", 0)),
-                s.getConfigurationSection("aim-pose"),
-                swaySection(s),
-                s.getString("kind", "gun").trim().toLowerCase(),
-                s.getConfigurationSection("light")));
+        // guns: guns.yml, then guns/*.yml (one gun per file; its own file wins)
+        each("guns.yml", yaml(gf, null).getConfigurationSection("guns"), (key, s) -> addGun(key, s, "guns.yml"));
+        for (File f : GunFiles.files(data)) {
+            String where = "guns/" + f.getName();
+            try {
+                for (var en : GunFiles.sections(f, yaml(f, null)).entrySet()) {
+                    try { addGun(en.getKey(), en.getValue(), where); }
+                    catch (Throwable t) { problem(where + ": '" + en.getKey() + "' skipped - " + (t.getMessage() == null ? t.toString() : t.getMessage())); }
+                }
+            } catch (Throwable t) { problem(where + " skipped - " + t); }
         }
         // 0.38: which sounds the pack has (for the reverb variants): every .ogg under models/ by its event name, plus the
         // variants /firearms pack rendered itself (models/sounds-index.yml)
         soundEvents.clear();
         File md = new File(plugin.getDataFolder(), "models");
-        if (md.isDirectory()) try (var walk = java.nio.file.Files.walk(md.toPath())) {
-            walk.filter(pth -> pth.toString().toLowerCase(java.util.Locale.ROOT).endsWith(".ogg") && java.nio.file.Files.isRegularFile(pth)).forEach(pth -> {
+        if (md.isDirectory()) try (var walk = Files.walk(md.toPath())) {
+            walk.filter(pth -> pth.toString().toLowerCase(java.util.Locale.ROOT).endsWith(".ogg") && Files.isRegularFile(pth)).forEach(pth -> {
                 String rel = md.toPath().relativize(pth).toString().replace(File.separatorChar, '/');
                 rel = rel.substring(0, rel.length() - 4).toLowerCase(java.util.Locale.ROOT);
                 if (rel.startsWith("sounds/")) rel = rel.substring(7);
                 soundEvents.add("firearms:" + String.join(".", java.util.Arrays.stream(rel.split("/")).map(x -> x.replaceAll("[^a-z0-9_]", "_")).toList()));
             });
-        } catch (Exception ignored) { }
+        } catch (Exception ex) { problem("models/: the sounds could not be listed: " + ex); }
         File si = new File(md, "sounds-index.yml");
-        if (si.exists()) for (String ev : YamlConfiguration.loadConfiguration(si).getStringList("events")) soundEvents.add(ev.startsWith("firearms:") ? ev : "firearms:" + ev);
+        if (si.exists()) for (String ev : yaml(si, null).getStringList("events")) soundEvents.add(ev.startsWith("firearms:") ? ev : "firearms:" + ev);
         // Animation frame index written by the pack generator.
         File ai = new File(new File(plugin.getDataFolder(), "models"), "anim-index.yml");
         if (ai.exists()) {
-            YamlConfiguration a = YamlConfiguration.loadConfiguration(ai);
+            YamlConfiguration a = yaml(ai, null);
+            // 0.45: entries of guns, shields ... that no longer exist are dropped from the index (only while every yml could be read:
+            // a gun missing because of a typo has not been deleted)
+            Set<String> known = knownModels();
+            List<String> stale = new ArrayList<>();
+            for (String model : a.getKeys(false)) if (!known.contains(model)) stale.add(model);
+            if (!stale.isEmpty() && problems.isEmpty()) {
+                for (String model : stale) a.set(model, null);
+                try { GunFiles.save(a, ai); plugin.getLogger().info("models/anim-index.yml: dropped what no longer exists: " + stale); }
+                catch (java.io.IOException ex) { plugin.getLogger().warning("models/anim-index.yml could not be cleaned: " + ex); }
+            }
             for (String model : a.getKeys(false)) {
                 ConfigurationSection s = a.getConfigurationSection(model);
-                if (s == null) continue;
+                if (s == null || !known.contains(model)) continue;
                 Map<String, int[]> clips = new LinkedHashMap<>();
                 Map<String, int[]> starts = new LinkedHashMap<>();
                 Map<String, Integer> lengths = new LinkedHashMap<>();
@@ -302,6 +332,31 @@ public final class Registry {
         }
     }
 
+    /** Every model name the loaded yml files (and the standalone models folder) refer to. */
+    Set<String> knownModels() {
+        Set<String> out = new java.util.HashSet<>();
+        for (GunType g : guns.values()) out.add(g.model());
+        for (GunType g : shieldGuns.values()) out.add(g.model());
+        for (MagType x : mags.values()) out.add(x.model());
+        for (AmmoType x : ammo.values()) out.add(x.model());
+        for (ArmorType x : vests.values()) out.add(x.model());
+        for (GrenadeType x : grenades.values()) out.add(x.model());
+        for (HelmetType x : helmets.values()) out.add(x.model());
+        for (AttachmentType x : attachments.values()) out.add(x.model());
+        Path root = new File(plugin.getDataFolder(), "models").toPath();
+        if (Files.isDirectory(root)) try (var walk = Files.walk(root)) {
+            walk.filter(x -> x.toString().toLowerCase(java.util.Locale.ROOT).endsWith(".bbmodel")).forEach(x -> { String r = root.relativize(x).toString().replace(File.separatorChar, '/'); out.add(r.substring(0, r.length() - 8)); });
+        } catch (Exception ex) { plugin.getLogger().warning("models/ could not be listed: " + ex); }
+        return out;
+    }
+
+    private void mergeOnce(String flag, java.util.function.BooleanSupplier merge) {
+        if (plugin.getConfig().getBoolean(flag, false)) return;
+        if (!merge.getAsBoolean()) return;   // a file could not be read: tried again at the next load
+        plugin.getConfig().set(flag, true);
+        plugin.saveConfig();
+    }
+
     /** guns.yml sway: (this gun's sway / cant / sprint / stabilizer overrides, see config.yml sway:); a top-level
      *  aim-transition-ticks / aim-transition-time-ms is folded into it. Null when the gun has neither. */
     private static ConfigurationSection swaySection(ConfigurationSection s) {
@@ -315,13 +370,13 @@ public final class Registry {
     }
 
     /** Copy the named entries of a jar default file into the server's file when they are missing there. */
-    private void mergeDefaults(File file, String resource, String section, List<String> ids) {
+    private boolean mergeDefaults(File file, String resource, String section, List<String> ids) {
         try (java.io.InputStream in = plugin.getResource(resource)) {
-            if (in == null || !file.exists()) return;
+            if (in == null || !file.exists()) return true;
             YamlConfiguration def = YamlConfiguration.loadConfiguration(new java.io.InputStreamReader(in, java.nio.charset.StandardCharsets.UTF_8));
-            YamlConfiguration cur = YamlConfiguration.loadConfiguration(file);
+            YamlConfiguration cur = GunFiles.strict(file);   // a file with a mistake is never written over
             ConfigurationSection ds = def.getConfigurationSection(section);
-            if (ds == null) return;
+            if (ds == null) return true;
             ConfigurationSection cs = cur.getConfigurationSection(section);
             if (cs == null) cs = cur.createSection(section);
             List<String> added = new ArrayList<>();
@@ -331,10 +386,11 @@ public final class Registry {
                 cs.set(id, d.getValues(true));
                 added.add(id);
             }
-            if (added.isEmpty()) return;
-            cur.save(file);
+            if (added.isEmpty()) return true;
+            GunFiles.save(cur, file);
             plugin.getLogger().info(resource + ": added the new default entries " + added);
-        } catch (Exception e) { plugin.getLogger().warning(resource + ": could not add the new defaults: " + e); }
+            return true;
+        } catch (Exception e) { plugin.getLogger().warning(resource + ": could not add the new defaults: " + e.getMessage()); return false; }
     }
 
     /** "a,b,c" -> double[3], or def when it does not parse. */
@@ -818,16 +874,6 @@ public final class Registry {
         return item;
     }
 
-    /** Does this gun get first-person arms (guns.yml arms.enabled, else config arms.enabled)? */
-    public boolean armsEnabled(GunType g) {
-        if (g.arms() != null && g.arms().contains("enabled")) return g.arms().getBoolean("enabled");
-        return plugin.getConfig().getBoolean("arms.enabled", false);
-    }
-    public boolean leftArm(GunType g) {
-        if (g.arms() != null && g.arms().contains("left.enabled")) return g.arms().getBoolean("left.enabled");
-        return plugin.getConfig().getBoolean("arms.left.enabled", false);   // arms are OFF by default since 0.7: model hands in the .bbmodel
-    }
-
     /** Write the holder's skin pixel colours into the gun's custom_model_data.colors (the arms' tints). */
     public boolean applySkin(ItemStack gun, GunType type, org.bukkit.entity.Player holder) {
         boolean slim = ArmSkin.slim(holder);
@@ -836,8 +882,6 @@ public final class Registry {
         if (order != null) {                                     // hands modelled in the .bbmodel
             List<int[]> use = slim && skinSlim.get(type.model()) != null && !skinSlim.get(type.model()).isEmpty() ? skinSlim.get(type.model()) : order;
             colors = ArmSkin.colorsFor(holder.getUniqueId(), use);
-        } else if (armsEnabled(type)) {                          // the old generated arms
-            colors = ArmSkin.colors(holder.getUniqueId(), leftArm(type));
         } else return false;
         if (colors == null) return false;
         // 0.37: every skin colour carries the shader's hand marker in its low bits (CoreShaders.markHandColor) - the only
@@ -980,15 +1024,26 @@ public final class Registry {
         var from = old.getItemMeta().getPersistentDataContainer();
         ItemMeta meta = fresh.getItemMeta();
         var to = meta.getPersistentDataContainer();
-        for (String k : new String[]{"cap", "magtype", "mode", "uid"}) {
+        List<String> keep = new ArrayList<>(List.of("cap", "magtype", "fire_mode", "uid", "att_init"));
+        boolean had = from.has(new NamespacedKey(plugin, "att_init"), PersistentDataType.BYTE);   // an older gun keeps the stock parts the fresh one came with
+        for (WeaponBallisticsOriginSolver.Role r : SLOT_ORDER) { keep.add("att_" + r.slot()); if (had) to.remove(new NamespacedKey(plugin, "att_" + r.slot())); }
+        for (String k : keep) {
             NamespacedKey key = new NamespacedKey(plugin, k);
             if (from.has(key, PersistentDataType.STRING)) to.set(key, PersistentDataType.STRING, from.get(key, PersistentDataType.STRING));
             else if (from.has(key, PersistentDataType.INTEGER)) to.set(key, PersistentDataType.INTEGER, from.get(key, PersistentDataType.INTEGER));
+            else if (from.has(key, PersistentDataType.BYTE)) to.set(key, PersistentDataType.BYTE, from.get(key, PersistentDataType.BYTE));
         }
         fresh.setItemMeta(meta);
         int cap = to.getOrDefault(new NamespacedKey(plugin, "cap"), PersistentDataType.INTEGER, gun.magazine());
         setRounds(fresh, rounds(old), cap);
         return fresh;
+    }
+
+    /** The id on a gun item whose gun no longer exists (deleted, or its yml is broken), or null for anything else (0.45). */
+    public String lostGun(ItemStack it) {
+        if (it == null || !it.hasItemMeta()) return null;
+        String id = it.getItemMeta().getPersistentDataContainer().get(gunKey, PersistentDataType.STRING);
+        return id != null && gun(id) == null ? id : null;
     }
 
     public GunType gunOf(ItemStack it) {

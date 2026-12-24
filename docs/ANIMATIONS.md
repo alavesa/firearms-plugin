@@ -2,13 +2,9 @@
 
 Everything below is driven by one folder on the server: `plugins/Firearms/models/`. After any change there, run `/firearms pack`, then upload the new `plugins/Firearms/Firearms-pack.zip` to the players (and delete any old Firearms jar before updating the plugin).
 
-## 1. A new gun in five steps
+## 1. A new gun
 
-1. In `plugins/Firearms/guns.yml` add the gun with a `model:` name, e.g. `model: m4`.
-2. Save the Blockbench file as `plugins/Firearms/models/m4.bbmodel` (same name, lower-case, no spaces).
-3. Run `/firearms pack`. Read the chat output: it lists warnings per model.
-4. Upload `Firearms-pack.zip`.
-5. `/firearms give m4`.
+`/firearms gun create <id> <file.bbmodel>` does it all: see [ADDING_NEW_GUNS.md](../ADDING_NEW_GUNS.md). By hand: add the gun to `guns.yml` with a `model:` name, save the file as `models/<model>.bbmodel`, run `/firearms pack`.
 
 Optional files next to the model, all picked up automatically:
 
@@ -20,13 +16,13 @@ Optional files next to the model, all picked up automatically:
 
 ## 2. Modelling rules the converter needs
 
-- Cubes only. Meshes are skipped (the pack report tells you how many).
-- Keep the model inside Blockbench's Java range (-16..32 on every axis); bigger models are scaled down automatically and the scale is compensated in the display settings.
+- Cubes only. A freeform mesh becomes its bounding box and is named in a warning.
+- Keep the model inside Blockbench's Java range (-16..32 on every axis); a part that does not fit is moved about its pivot and, past 48 pixels, scaled down; its display transform undoes both exactly.
 - Rotate groups and cubes freely - nothing is rounded. A cube whose total rotation is one axis at ±22.5° or ±45° is written as a plain Java element; every other rotation (two axes at once, 30°, 7°, 90°, 112.5° ...) is carried **exactly by the display transform** of a sub-model that holds every cube of that group sharing that rotation. The self-check in `/firearms pack` compares every cube corner with Blockbench and names any part that is off.
 - Blockbench 4.x and Blockbench 5 files both work (5.x keeps group pivots and rotations in a separate `groups` list; read since 0.21 - before that every group of a Blockbench 5 file lost its pivot and rotation, which broke the rifle model and the shotgun animations).
 - Put the whole gun under one top-level group (e.g. `gun`) and animate it for the gun's own motion. Groups that no animation moves are folded into the nearest animated group above them, so only the groups you actually animate cost anything in the pack (a 139-group rifle with 16 animated groups ends up with 16 bone parts plus one part per distinct free rotation).
 - Blockbench **scale** keyframes work: scale 0 hides a group (gun packs hide spare magazines and bullets with it).
-- An animation named `static_idle` (or `idle`, `static`; `anim.names.base`) is the **base pose**: it is never played as a clip but layered under the rest model and every frame - this is how gun packs made for other systems show/hide their attachment variants.
+- An animation named `static` (or `static_idle`; `anim.names.base`) is the **holding pose**: what the gun and the hands look like whenever nothing else plays. Fire, reload, inspect and equip play once and return to it; walking, running, crouching and aiming are laid on top and never stop it. It also lies under every other animation, which is how gun packs made for other systems hide their attachment variants. A model without one uses its `idle`.
 - Gun packs converted from other systems carry every attachment at once (three magazines, two stocks, folded and raised sights). Leave the spare ones out per gun in `guns.yml`: `hide-groups: [mag_extended_1, mag_extended_2, stock_folded*, "sight_folded"]` (the pack report lists every group that holds cubes), and drop animation variants you do not need with `skip-animations: ["*_semi*"]`.
 - Blockbench **Display** settings (first-person right/left hand etc.) are used if the file has them. They can be overridden per gun in `guns.yml`:
 

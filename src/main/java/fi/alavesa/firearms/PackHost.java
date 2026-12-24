@@ -37,8 +37,8 @@ public final class PackHost implements org.bukkit.event.Listener {
     private final FirearmsPlugin plugin;
     private HttpServer server;
     private SamePortHttp samePort;
-    private String sha1 = "";
-    private String uploadedUrl = "", uploadedSha1 = "";
+    private volatile String sha1 = "";
+    private volatile String uploadedUrl = "", uploadedSha1 = "";
     private String lastProblem = "";
     private long lastFailLog;
 
@@ -47,11 +47,12 @@ public final class PackHost implements org.bukkit.event.Listener {
     public boolean enabled() { return plugin.getConfig().getBoolean("pack.host.enabled", true); }
     /** Configured mode; "auto" (the default) = same-port: the zip is served on the Minecraft port itself. */
     public String configuredMode() { return plugin.getConfig().getString("pack.host.mode", "auto").toLowerCase(Locale.ROOT).trim(); }
-    private boolean autoFellBack;
+    /** auto mode: 0 = same-port, 1 = upload (the port could not be hooked), 2 = the built-in server (the upload failed too). */
+    private volatile int fallback;
     /** The mode in effect right now. */
     public String mode() {
         String m = configuredMode();
-        if (m.equals("auto")) return autoFellBack ? "upload" : "same-port";
+        if (m.equals("auto")) return fallback == 0 ? "same-port" : fallback == 1 ? "upload" : "self";
         return m;
     }
 
@@ -134,7 +135,7 @@ public final class PackHost implements org.bukkit.event.Listener {
         if (!mode().equals("rpengine")) retireRpEngineHandover();
         switch (mode()) {
             case "same-port" -> startSamePort();
-            case "rpengine" -> { plugin.getLogger().info("Pack host: RP Engine mode - the Firearms pack is merged into RP Engine's pack (content/firearms) and delivered by RP Engine."); if (installIntoRpEngine() && handoverChanged) plugin.getServer().getScheduler().runTask(plugin, this::reloadRpEngine); }
+            case "rpengine" -> { plugin.getLogger().info("Pack host: RP Engine mode - the Firearms pack is merged into RP Engine's pack (content/firearms) and delivered by RP Engine."); handOver(this::reloadRpEngine); }
             case "self" -> startServer();
             case "upload" -> { plugin.getLogger().info("Pack host: " + (configuredMode().equals("auto") ? "auto mode - " : "upload mode - ") + "the pack is uploaded to a public file host after each build and that link is sent to players (no port to open)."); plugin.getServer().getScheduler().runTaskAsynchronously(plugin, this::prepareAsync); }
             case "url" -> plugin.getLogger().info("Pack host: url mode - players get " + plugin.getConfig().getString("pack.host.url", "") + " (re-upload the zip there after each /firearms pack).");
@@ -150,7 +151,7 @@ public final class PackHost implements org.bukkit.event.Listener {
         if (problem != null) {
             lastProblem = "could not hook the Minecraft port for pack downloads (" + problem + ")";
             plugin.getLogger().severe("Pack host NOT started: " + lastProblem + " - set pack.host.mode: upload or self.");
-            if (configuredMode().equals("auto")) { autoFellBack = true; plugin.getLogger().warning("Pack host: falling back to upload mode."); plugin.getServer().getScheduler().runTaskAsynchronously(plugin, this::prepareAsync); }
+            if (configuredMode().equals("auto")) { fallback = 1; plugin.getLogger().warning("Pack host: falling back to upload mode."); plugin.getServer().getScheduler().runTaskAsynchronously(plugin, this::prepareAsync); }
             return;
         }
         samePort = h;
@@ -219,8 +220,8 @@ public final class PackHost implements org.bukkit.event.Listener {
         String url = null;
         try { url = uploadCatbox(f); } catch (Exception e) { plugin.getLogger().warning("catbox.moe upload failed: " + e.getMessage()); }
         if (url == null) {
-            if (configuredMode().equals("auto") && !autoFellBack) {
-                autoFellBack = true;
+            if (configuredMode().equals("auto") && fallback == 1) {
+                fallback = 2;
                 plugin.getLogger().warning("Pack host: upload failed - falling back to the built-in server on port " + port() + " (that port must then be open to players).");
                 plugin.getServer().getScheduler().runTask(plugin, () -> { startServer(); sendAll(); });
                 return;
@@ -308,7 +309,7 @@ public final class PackHost implements org.bukkit.event.Listener {
     }
 
     private org.bukkit.scheduler.BukkitTask pendingReload;
-    private boolean handoverChanged;
+    private volatile boolean handoverChanged;
 
     /** RP Engine rebuilds and zips the whole merged bundle inside reload(), on the main thread: with a big pack that
      *  is many seconds in which the server does not tick (Paper's watchdog prints a thread dump after 50 s, no crash).
@@ -317,18 +318,33 @@ public final class PackHost implements org.bukkit.event.Listener {
      *  -1 = never reload from here (run /rp reload yourself, e.g. at a quiet time). */
     public void sendAll() {
         if (mode().equals("rpengine")) {
-            if (!installIntoRpEngine()) return;
+            handOver(this::scheduleRpReload);
+            return;
+        }
+        for (Player p : plugin.getServer().getOnlinePlayers()) send(p);
+    }
+
+    /** Hash, unpack and compare off the main thread (thousands of files), then `then` on it when RP Engine has something new to build. */
+    private void handOver(Runnable then) {
+        plugin.getServer().getScheduler().runTaskAsynchronously(plugin, () -> {
+            boolean ok; synchronized (this) { ok = installIntoRpEngine(); }
+            if (!plugin.isEnabled()) return;
+            plugin.getServer().getScheduler().runTask(plugin, () -> {
+                if (!ok) return;
+                if (!handoverChanged) { plugin.getLogger().info("Pack host: the Firearms pack is unchanged - RP Engine keeps its current build."); return; }
+                then.run();
+            });
+        });
+    }
+
+    private void scheduleRpReload() {
             try (java.util.zip.ZipFile zf = new java.util.zip.ZipFile(zip())) { if (zf.size() > 20000) notifyAdmins("The Firearms pack has " + zf.size() + " files - RP Engine reads every one on the main thread at each reload and start (a minute or more, Paper's watchdog may restart the server). pack.host.mode: auto (same-port) is strongly recommended."); } catch (Exception ignored) { }
-            if (!handoverChanged) { plugin.getLogger().info("Pack host: the Firearms pack is unchanged - RP Engine keeps its current build."); return; }
             int delay = plugin.getConfig().getInt("pack.host.rpengine-reload-delay", 20);
             if (delay < 0) { notifyAdmins("Firearms pack handed to RP Engine - run /rp reload when convenient (the server pauses while RP Engine rebuilds its pack)."); return; }
             if (pendingReload != null && !pendingReload.isCancelled()) pendingReload.cancel();
             if (delay == 0) { reloadRpEngine(); return; }
             notifyAdmins("Firearms pack handed to RP Engine - it rebuilds in " + delay + " s (the server pauses for the rebuild; more /firearms pose changes before then are batched into the same rebuild).");
             pendingReload = plugin.getServer().getScheduler().runTaskLater(plugin, () -> { pendingReload = null; reloadRpEngine(); }, delay * 20L);
-            return;
-        }
-        for (Player p : plugin.getServer().getOnlinePlayers()) send(p);
     }
 
     private void reloadRpEngine() {

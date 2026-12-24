@@ -53,7 +53,9 @@ final class PuddlePlane {
             List<PixelBloodPuddle> removed = new ArrayList<>(group);
             removed.remove(target);
             removed.addAll(mergeTouching(target));
-            return new Result(target, false, removed);
+            if (!removed.contains(target)) return new Result(target, false, removed);
+            // the merge took the target itself into a neighbour: the pixel's owner is that one, and the target's canvas has to go
+            return new Result(ownerOf(gpx, gpy), false, removed);
         }
         // overflow / isolated: a new puddle that starts at this pixel (it lies outside every rectangle, so it is disjoint)
         PixelBloodPuddle fresh = new PixelBloodPuddle(key);

@@ -11,6 +11,8 @@ commands:
     usage: |
       /firearms list
       /firearms give <gun|mag|ammo|vest|helmet|shield|grenade id> [amount] [player]
+      /firearms gun create <id> <file.bbmodel> | scan | validate [id|all]
+      /firearms doctor
       /firearms attachments
       /firearms shieldpose <shield> lowered|raised|lean|gun-raised|gun-lean offset|rotate|scale|reset ...
       /firearms anim offset|rotate|info|reset <weapon|default> <state> ...

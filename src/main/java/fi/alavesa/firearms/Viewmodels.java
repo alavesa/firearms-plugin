@@ -51,12 +51,14 @@ public final class Viewmodels implements org.bukkit.command.CommandExecutor, Tab
         return s == null ? new Setting() : s;
     }
 
-    static double clamp(double v) { return Math.max(-MAX, Math.min(MAX, v)); }
+    static double clamp(double v) { return !Double.isFinite(v) ? 0 : Math.max(-MAX, Math.min(MAX, v)); }
 
     private void load() {
         settings.clear();
         if (!file.exists()) return;
-        YamlConfiguration y = YamlConfiguration.loadConfiguration(file);
+        YamlConfiguration y;
+        try { y = GunFiles.strict(file); }
+        catch (java.io.IOException ex) { broken = true; plugin.getLogger().severe("[config] " + ex.getMessage() + "  -> no player offsets are loaded, and the file is not written until it is fixed"); return; }
         for (String id : y.getKeys(false)) {
             UUID u; try { u = UUID.fromString(id); } catch (IllegalArgumentException e) { continue; }
             var sec = y.getConfigurationSection(id);
@@ -71,10 +73,13 @@ public final class Viewmodels implements org.bukkit.command.CommandExecutor, Tab
         if (!s.isDefault()) settings.put(u, s);
     }
 
+    private boolean broken;
+
     private void save() {
+        if (broken) return;
         YamlConfiguration y = new YamlConfiguration();
         for (var e : settings.entrySet()) { String k = e.getKey().toString(); y.set(k + ".x", e.getValue().x); y.set(k + ".y", e.getValue().y); y.set(k + ".z", e.getValue().z); if (!e.getValue().bobbing) y.set(k + ".bobbing", false); }
-        try { y.save(file); } catch (Exception ex) { plugin.getLogger().warning("viewmodels.yml could not be saved: " + ex.getMessage()); }
+        try { GunFiles.save(y, file); } catch (Exception ex) { plugin.getLogger().warning("viewmodels.yml could not be saved: " + ex.getMessage()); }
     }
 
     /** The player's locomotion-sway switch (/viewmodel bobbing on|off, /firearms bobbing on|off). */
@@ -105,9 +110,6 @@ public final class Viewmodels implements org.bukkit.command.CommandExecutor, Tab
         Setting now = of(p);
         if (args[0].equalsIgnoreCase("bobbing") || args[0].equalsIgnoreCase("sway")) return true;
         p.sendMessage(Component.text("Viewmodel offset: right " + fmt(now.x) + ", up " + fmt(now.y) + ", forward " + fmt(now.z) + (now.isDefault() ? " (stock)" : "") + (now.bobbing ? "" : "; walk/run sway off"), NamedTextColor.GREEN));
-        GunType held = plugin.registry.gunOf(p.getInventory().getItemInMainHand());
-        if (held != null && !plugin.registry.displayMode(held.model()))
-            p.sendMessage(Component.text("(" + held.id() + " is not on the display rig - its first person is baked into the pack. Guns follow /viewmodel in display mode: config anim.mode: display, then /firearms pack.)", NamedTextColor.GRAY));
         return true;
     }
 
@@ -130,7 +132,9 @@ public final class Viewmodels implements org.bukkit.command.CommandExecutor, Tab
         else {
             if (args.length < i + 3) return false;
             Setting s = new Setting();
+            s.bobbing = of(p).bobbing;   // moving the gun must not switch the walk sway back on
             try {
+                for (int k = i; k < i + 3; k++) if (!Double.isFinite(Double.parseDouble(args[k]))) return false;   // "NaN" parses, and a NaN pose hides the gun
                 s.x = clamp(Double.parseDouble(args[i]));
                 s.y = clamp(Double.parseDouble(args[i + 1]));
                 s.z = clamp(Double.parseDouble(args[i + 2]));

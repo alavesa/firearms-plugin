@@ -97,15 +97,15 @@ final class SamePortHttp {
         @Override public void channelRead(ChannelHandlerContext ctx, Object msg) {
             if (!(msg instanceof ByteBuf buf)) { ctx.fireChannelRead(msg); return; }
             if (!http) {
-                if (head == null && buf.readableBytes() >= 4) {
-                    if (!looksLikeHttp(buf)) { ctx.pipeline().remove(this); ctx.fireChannelRead(buf); return; }
-                    http = true;
-                } else if (head == null) {
-                    // fewer than 4 bytes so far: keep them until we can tell (a handshake is never this small for long)
-                    head = Unpooled.buffer(); head.writeBytes(buf); buf.release();
-                    if (head.readableBytes() >= 4) { if (!looksLikeHttp(head)) { ByteBuf h = head; head = null; ctx.pipeline().remove(this); ctx.fireChannelRead(h); return; } http = true; }
-                    else return;
-                }
+                // decide on everything received so far: a first packet can be shorter than 4 bytes (a split TCP segment), and one
+                // that does not even start like GET / HEAD is the game's - it must go on at once, the client waits for the answer
+                ByteBuf all = buf;
+                if (head != null) { head.writeBytes(buf); buf.release(); all = head; }
+                Boolean is = http(all);
+                if (is == null) { if (head == null) { head = Unpooled.buffer(); head.writeBytes(buf); buf.release(); } return; }
+                if (!is) { head = null; ctx.pipeline().remove(this); ctx.fireChannelRead(all); return; }
+                http = true;
+                if (all == head) buf = Unpooled.EMPTY_BUFFER;
             }
             if (head == null) head = Unpooled.buffer();
             if (buf.isReadable()) head.writeBytes(buf);
@@ -134,10 +134,16 @@ final class SamePortHttp {
             reply(ctx, "200 OK", f.length(), f, method.equals("HEAD"));
         }
 
-        private boolean looksLikeHttp(ByteBuf b) {
-            int i = b.readerIndex();
-            return (b.getByte(i) == 'G' && b.getByte(i + 1) == 'E' && b.getByte(i + 2) == 'T' && b.getByte(i + 3) == ' ')
-                || (b.getByte(i) == 'H' && b.getByte(i + 1) == 'E' && b.getByte(i + 2) == 'A' && b.getByte(i + 3) == 'D');
+        /** TRUE = GET / HEAD, FALSE = certainly something else, null = too few bytes to tell. */
+        private Boolean http(ByteBuf b) {
+            int i = b.readerIndex(), n = Math.min(4, b.readableBytes());
+            for (String m : new String[]{"GET ", "HEAD"}) {
+                int k = 0;
+                while (k < n && b.getByte(i + k) == m.charAt(k)) k++;
+                if (k == 4) return true;
+                if (k == n) return null;
+            }
+            return false;
         }
 
         private void reply(ChannelHandlerContext ctx, String status, long length, File body, boolean headOnly) {

@@ -80,11 +80,12 @@ public final class ArmSkin {
                 }
             } catch (Exception ignored) { }
             if (px == null) px = steve(plugin);
-            cache.put(id, px);
+            if (p.isOnline()) cache.put(id, px);   // gone while it was loading: nothing would ever forget it again
         });
         loading.put(id, f);
         f.whenComplete((v, t) -> {
             loading.remove(id);
+            if (!cache.containsKey(id) || !plugin.isEnabled()) return;
             plugin.getServer().getScheduler().runTask(plugin, then);
         });
     }

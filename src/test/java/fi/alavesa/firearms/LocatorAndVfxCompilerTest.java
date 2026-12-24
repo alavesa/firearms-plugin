@@ -1,6 +1,5 @@
 package fi.alavesa.firearms;
 
-import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.junit.jupiter.api.Test;
@@ -85,29 +84,15 @@ class LocatorAndVfxCompilerTest {
     }
 
     @Test
-    void casingModelIsRecentredScaledAndTextured() {
-        JsonObject faces = JsonParser.parseString("""
-            {"north":{"uv":[0,0,2,5],"texture":"#0"},"up":{"uv":[2,0,4,2],"texture":"#0"},"down":{"uv":[0,0,0,0],"texture":"#0"}}
+    void bareSlotNamesAreMountsOnlyOnRealLocators() {
+        JsonObject root = JsonParser.parseString("""
+            {"elements":[{"type":"locator","name":"grip","uuid":"a","position":[8,4,2]},{"type":"locator","name":"Sight","uuid":"b","position":[8,12,6]},{"type":"locator","name":"barrel","uuid":"c","position":[8,9,-6]}],
+             "outliner":["a","b","c"]}
             """).getAsJsonObject();
-        var box = new BBModelLocatorAndVFXCompiler.CasingBox(new double[]{20, 30, 40}, new double[]{21, 31, 48}, faces, false);   // 1 x 1 x 8 px far from the centre
-        JsonObject tex = new JsonObject(); tex.addProperty("0", "firearms:item/m4/gun");
-        JsonObject model = BBModelLocatorAndVFXCompiler.casingModel(List.of(box), tex, bf -> {
-            double[] uv = new double[4]; JsonArray a = bf.getAsJsonArray("uv"); for (int i = 0; i < 4; i++) uv[i] = a.get(i).getAsDouble();
-            if (uv[0] == uv[2] || uv[1] == uv[3]) return null;
-            return new double[]{uv[0], uv[1], uv[2], uv[3], 0};
-        }, 4.0);
-        JsonArray els = model.getAsJsonArray("elements");
-        assertEquals(1, els.size());
-        JsonObject e = els.get(0).getAsJsonObject();
-        JsonArray from = e.getAsJsonArray("from"), to = e.getAsJsonArray("to");
-        // the longest edge (8 px, Z) becomes 4 px, centred on 8: 6..10; the 1 px edges become 0.5 px: 7.75..8.25
-        assertEquals(6, from.get(2).getAsDouble(), 1e-9); assertEquals(10, to.get(2).getAsDouble(), 1e-9);
-        assertEquals(7.75, from.get(0).getAsDouble(), 1e-9); assertEquals(8.25, to.get(1).getAsDouble(), 1e-9);
-        JsonObject f = e.getAsJsonObject("faces");
-        assertTrue(f.has("north") && f.has("up"));
-        assertFalse(f.has("down"), "a zero-area UV face (hidden by the modeller) is dropped");
-        assertEquals("#0", f.getAsJsonObject("north").get("texture").getAsString());
-        assertEquals("firearms:item/m4/gun", model.getAsJsonObject("textures").get("0").getAsString(), "the weapon's own texture");
-        assertTrue(model.getAsJsonObject("display").has("fixed"));
+        var l = BBModelLocatorAndVFXCompiler.parseLocators(root);
+        assertEquals(WeaponBallisticsOriginSolver.Role.MOUNT_GRIP, l.get(0).role);
+        assertEquals(WeaponBallisticsOriginSolver.Role.MOUNT_SIGHT, l.get(1).role);
+        assertEquals(WeaponBallisticsOriginSolver.Role.BARREL, l.get(2).role, "a plain barrel is the muzzle, locator_barrel the mount");
+        assertNull(BBModelLocatorAndVFXCompiler.roleOf("grip"), "a BONE named grip is a part of the gun");
     }
 }

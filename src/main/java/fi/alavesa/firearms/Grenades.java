@@ -51,7 +51,8 @@ public final class Grenades implements Listener {
     private final NamespacedKey armedKey, armedAtKey;
     private final List<Thrown> live = new ArrayList<>();
     private final Map<UUID, Long> lastThrow = new ConcurrentHashMap<>();
-    private final Map<UUID, List<BukkitTask>> clips = new ConcurrentHashMap<>();
+    private final Map<UUID, Clip> clips = new ConcurrentHashMap<>();
+    private record Clip(GrenadeType type, int slot, List<BukkitTask> tasks) { }
     private final Map<Location, Material> tempFire = new HashMap<>();
 
     private static final class Thrown {
@@ -95,12 +96,15 @@ public final class Grenades implements Listener {
         int unpinTicks = un == null ? 0 : un[0] * un[1], throwTicks = th == null ? 0 : th[0] * th[1];
         long wait = Math.max(0, minDelay - unpinTicks - throwTicks);
         playClip(p, g, item, "unpin", () -> playClip(p, g, item, "throw", () -> {
-            if (wait <= 0) launch(p, g, fuse);
-            else plugin.getServer().getScheduler().runTaskLater(plugin, () -> launch(p, g, fuse), wait);
+            if (wait <= 0) { launch(p, g, fuse); return; }
+            // still a throw in progress: a click, a slot change or leaving during the wait ends it like any other part of it
+            BukkitTask t = plugin.getServer().getScheduler().runTaskLater(plugin, () -> { clips.remove(p.getUniqueId()); launch(p, g, fuse); }, wait);
+            clips.put(p.getUniqueId(), new Clip(g, p.getInventory().getHeldItemSlot(), new ArrayList<>(List.of(t))));
         }));
     }
 
     private void launch(Player p, GrenadeType g, int fuseTicks) {
+        if (!p.isOnline() || p.isDead()) return;   // left or died mid-throw: the grenade stays in the (saved) inventory
         ItemStack item = p.getInventory().getItemInMainHand();
         if (registry.grenadeOf(item) != g) return;
         // consume one; the rest of the stack is un-armed again
@@ -198,6 +202,7 @@ public final class Grenades implements Listener {
                     Location l = lit.get(i);
                     long when = start + (long) span * i / Math.max(1, lit.size());
                     plugin.getServer().getScheduler().runTaskLater(plugin, () -> {
+                        if (!l.isWorldLoaded() || !l.isChunkLoaded()) { lateFire.add(l); tempFire.remove(l); return; }   // never load a chunk for it: put out when it is back
                         if (l.getBlock().getType() == Material.FIRE) { l.getBlock().setType(Material.AIR, false); l.getWorld().spawnParticle(Particle.SMOKE, l.clone().add(0.5, 0.3, 0.5), 4, 0.2, 0.2, 0.2, 0.01); }
                         tempFire.remove(l);
                     }, when);
@@ -276,22 +281,48 @@ public final class Grenades implements Listener {
             if (registry.grenadeOf(cur) == g) registry.setModel(cur, g.model());
             if (then != null) then.run();
         }, Math.max(1, registry.clipTicks(g.model(), clip))));
-        clips.put(p.getUniqueId(), tasks);
+        clips.put(p.getUniqueId(), new Clip(g, slot, tasks));
     }
 
+    /** Stop the clip and put the grenade it was on back to its resting model (it stayed on the last frame drawn). */
     private void cancelClip(Player p) {
-        List<BukkitTask> t = clips.remove(p.getUniqueId());
-        if (t != null) t.forEach(BukkitTask::cancel);
+        Clip c = clips.remove(p.getUniqueId());
+        if (c == null) return;
+        c.tasks().forEach(BukkitTask::cancel);
+        ItemStack it = p.getInventory().getItem(c.slot());
+        if (registry.grenadeOf(it) == c.type()) registry.setModel(it, c.type().model());
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void onQuit(org.bukkit.event.player.PlayerQuitEvent event) {
+        cancelClip(event.getPlayer());
+        lastThrow.remove(event.getPlayer().getUniqueId());
     }
 
     @EventHandler
     public void onHeld(PlayerItemHeldEvent event) { cancelClip(event.getPlayer()); }
 
+    /** Fire whose time ran out while its chunk was away. */
+    private final java.util.Set<Location> lateFire = new java.util.HashSet<>();
+    @EventHandler
+    public void onChunkLoad(org.bukkit.event.world.ChunkLoadEvent event) {
+        if (lateFire.isEmpty()) return;
+        lateFire.removeIf(l -> {
+            if (l.getWorld() != event.getWorld() || l.getBlockX() >> 4 != event.getChunk().getX() || l.getBlockZ() >> 4 != event.getChunk().getZ()) return false;
+            if (l.getBlock().getType() == Material.FIRE) l.getBlock().setType(Material.AIR, false);
+            return true;
+        });
+    }
+
+    int live() { return live.size(); }
+
     public void clearAll() {
+        for (Player p : plugin.getServer().getOnlinePlayers()) cancelClip(p);
         for (Thrown t : live) if (t.d != null && t.d.isValid()) t.d.remove();
         live.clear();
-        for (Location l : tempFire.keySet()) if (l.getBlock().getType() == Material.FIRE) l.getBlock().setType(Material.AIR, false);
-        tempFire.clear();
+        tempFire.keySet().forEach(lateFire::add);
+        for (Location l : lateFire) if (l.isWorldLoaded() && l.getBlock().getType() == Material.FIRE) l.getBlock().setType(Material.AIR, false);
+        tempFire.clear(); lateFire.clear();
         for (var w : plugin.getServer().getWorlds())
             for (var e : w.getEntitiesByClass(ItemDisplay.class))
                 if (e.getScoreboardTags().contains("firearms_grenade")) e.remove();

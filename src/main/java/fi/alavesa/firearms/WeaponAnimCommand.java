@@ -3,7 +3,6 @@ package fi.alavesa.firearms;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.command.CommandSender;
-import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
 
 import java.io.File;
@@ -137,7 +136,7 @@ final class WeaponAnimCommand {
         return true;
     }
 
-    private String file(Target t) { return t.isDefault() ? "config.yml" : t.shield() != null ? "shields.yml" : "guns.yml"; }
+    private String file(Target t) { return t.isDefault() ? "config.yml" : t.shield() != null ? "shields.yml" : plugin.registry.sourceOf(t.label()) != null ? plugin.registry.sourceOf(t.label()) : "guns.yml"; }
 
     /** Write (or with null remove) the state's offset + rotation. */
     private boolean write(CommandSender s, Target t, String key, double[] off, double[] rot) {
@@ -147,14 +146,17 @@ final class WeaponAnimCommand {
             plugin.saveConfig();
             return true;
         }
-        boolean shield = t.shield() != null;
-        File f = new File(plugin.getDataFolder(), shield ? "shields.yml" : "guns.yml");
-        YamlConfiguration y = YamlConfiguration.loadConfiguration(f);
-        String base = (shield ? "shields." : "guns.") + t.label() + ".sway." + key + ".";
-        y.set(base + "offset", off == null ? null : list(off));
-        y.set(base + "rotation", rot == null ? null : list(rot));
-        try { y.save(f); }
-        catch (java.io.IOException ex) { s.sendMessage(Component.text("Could not write " + f.getName() + ": " + ex.getMessage(), NamedTextColor.RED)); return false; }
+        String where = file(t);
+        try {
+            GunFiles.Place at;
+            if (t.shield() != null) { File f = new File(plugin.getDataFolder(), "shields.yml"); at = new GunFiles.Place(f, GunFiles.strict(f), "shields." + t.label() + "."); }
+            else at = GunFiles.place(plugin.getDataFolder(), t.label());   // guns.yml, or the gun's own guns/<id>.yml
+            if (at == null) { s.sendMessage(Component.text(t.label() + " is in no file any more - run /firearms reload.", NamedTextColor.RED)); return false; }
+            String base = "sway." + key + ".";
+            at.set(base + "offset", off == null ? null : list(off));
+            at.set(base + "rotation", rot == null ? null : list(rot));
+            at.save();
+        } catch (java.io.IOException ex) { s.sendMessage(Component.text("Nothing was written to " + where + ": " + ex.getMessage(), NamedTextColor.RED)); return false; }
         return true;
     }
 
@@ -191,8 +193,7 @@ final class WeaponAnimCommand {
 
     private static double rel(String a, double cur) {
         if (a.equals("~")) return cur;
-        if (a.startsWith("~")) return cur + Double.parseDouble(a.substring(1).replace(',', '.'));
-        return Double.parseDouble(a.replace(',', '.'));
+        return FirearmsCommand.rel(a, cur);
     }
     private static List<Double> list(double[] v) { return List.of(round(v[0]), round(v[1]), round(v[2])); }
     private static double round(double d) { return Math.round(d * 10000) / 10000.0; }

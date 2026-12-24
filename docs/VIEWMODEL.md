@@ -101,7 +101,7 @@ An old config with `display.rig.scale: 0.4` is changed to 0.2 once.
 | Spacer entity putting the rig origin at the eye (chosen) | Removes the cause; the client does everything every frame. Costs one extra client-side entity per player holding a gun. |
 | Faster pitch corrections (`pitch-blend-ticks`, sending every tick) | Can only shorten the lag, never remove it: the client draws the new view before the server hears of it. |
 | Predicting the pitch on the server | Mouse movement is not predictable; wrong guesses make it jitter instead of sway. |
-| A held item instead of entities (`anim.mode: baked`) | No sway at all (vanilla draws it), but no per-player `/viewmodel`, no smooth animation blending, and the gun is affected by vanilla bobbing. Still available per gun. |
+| A held item instead of entities (`anim.mode: composite`) | No sway at all (vanilla draws it), but no per-player `/viewmodel`, no smooth animation blending, and the gun is affected by vanilla bobbing. Still available per gun. |
 | Core shader moving the hand | One failing core shader drops every server pack on 26.3; and a shader has no per-player input. (0.36 does use a core shader - validated - but for depth and the view bob, which need no per-player input.) |
 | Turning off view bobbing | Client setting; a server cannot change it. Bobbing moves vanilla items too, so it is not the cause. |
 

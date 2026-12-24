@@ -4,52 +4,23 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** A Java element must draw a cube exactly where Blockbench rotates it, for every rotation an element can hold. */
+/** A cube is an element only when an element holds its rotation exactly; every other rotation keeps its full matrix. */
 class CubeMathTest {
-    static final double[][] HOLDABLE = {
-        {0, 0, 0}, {0, 22.5, 0}, {-45, 0, 0}, {0, 0, 45}, {90, 0, 0}, {0, -90, 0}, {180, 0, 0}, {90, 90, 0},
-        {90, 22.5, 0}, {0, 90, 45}, {45, 90, 0}, {22.5, 0, 90}, {180, 22.5, 0}, {-90, 0, -22.5}, {0, 180, 22.5}, {90, 0, 45}
-    };
-
     @Test
-    void everyHoldableRotationIsDrawnExactly() {
-        for (double[] r : HOLDABLE) assertTrue(CubeMath.maxError(r) < 1e-6, "rotation " + r[0] + "," + r[1] + "," + r[2] + " error " + CubeMath.maxError(r));
+    void onlyExactElementRotationsAreElements() {
+        assertArrayEquals(new double[]{0, 0}, CubeMath.plainAxisAngle(CubeMath.rot3(new double[]{0, 0, 0})));
+        assertArrayEquals(new double[]{1, -22.5}, CubeMath.plainAxisAngle(CubeMath.rot3(new double[]{0, -22.5, 0})));
+        assertArrayEquals(new double[]{0, 45}, CubeMath.plainAxisAngle(CubeMath.rot3(new double[]{45, 0, 0})));
+        for (double[] free : new double[][]{{90, 0, 0}, {0, 0, 30}, {22.5, 22.5, 0}, {7, 0, 0}, {0, 22.6, 0}, {90, 22.5, 0}})
+            assertNull(CubeMath.plainAxisAngle(CubeMath.rot3(free)), "[" + free[0] + ", " + free[1] + ", " + free[2] + "] must keep its exact matrix");
     }
 
     @Test
-    void mixedRotationsNeedTheConjugatedAxis() {
-        // [90, 22.5, 0]: the residual is a z rotation in the cube's own frame, but after the 90-degree x turn the
-        // element must rotate about y. The old code wrote the residual's own axis - a corner lands pixels away.
-        double[] r = {90, 22.5, 0};
-        CubeMath.Element e = CubeMath.element(r);
-        double[] q = CubeMath.euler3(CubeMath.mul3(CubeMath.transpose3(e.perm()), CubeMath.rot3(r)));
-        int naiveAxis = 0;
-        for (int i = 1; i < 3; i++) if (Math.abs(q[i]) > Math.abs(q[naiveAxis])) naiveAxis = i;
-        assertNotEquals(naiveAxis, e.axis(), "this rotation is exactly the case where the axes differ");
-        double[] v = {8, 8, 8};
-        double[] naive = CubeMath.apply(new CubeMath.Element(e.perm(), naiveAxis, Math.round(q[naiveAxis] / 22.5) * 22.5), v);
-        double[] truth = CubeMath.apply(e, v);
-        double d = Math.hypot(Math.hypot(naive[0] - truth[0], naive[1] - truth[1]), naive[2] - truth[2]);
-        assertTrue(d > 1.0, "the old axis choice moved the corner by only " + d);
-    }
-
-    @Test
-    void freeRotationsAreReportedAsInexact() {
-        assertFalse(CubeMath.exact(new double[]{0, 30, 0}));
-        assertFalse(CubeMath.exact(new double[]{22.5, 22.5, 0}));
-        assertTrue(CubeMath.exact(new double[]{0, 22.5, 0}));
-        assertTrue(CubeMath.exact(new double[]{90, 45, 0}));
-    }
-
-    @Test
-    void plainElementAcceptsOnlyOneAxisAt22Point5Steps() {
-        assertTrue(CubeMath.plainElement(new double[]{0, 0, 0}));
-        assertTrue(CubeMath.plainElement(new double[]{0, -22.5, 0}));
-        assertTrue(CubeMath.plainElement(new double[]{45, 0, 0}));
-        assertFalse(CubeMath.plainElement(new double[]{90, 0, 0}));      // 90: a permutation, not an element rotation
-        assertFalse(CubeMath.plainElement(new double[]{0, 0, 30}));
-        assertFalse(CubeMath.plainElement(new double[]{22.5, 22.5, 0}));  // two axes
-        assertFalse(CubeMath.plainElement(new double[]{7, 0, 0}));
+    void eulerAnglesRoundTrip() {
+        for (double[] r : new double[][]{{18, 0, -30}, {90, 22.5, 0}, {-77, 41, 163}, {5, -12, 3}}) {
+            double[][] a = CubeMath.rot3(r), b = CubeMath.rot3(CubeMath.euler3(CubeMath.rot3(r)));
+            for (int i = 0; i < 3; i++) assertArrayEquals(a[i], b[i], 1e-9);
+        }
     }
 
     @Test

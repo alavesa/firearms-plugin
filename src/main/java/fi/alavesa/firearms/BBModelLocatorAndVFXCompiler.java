@@ -26,7 +26,7 @@ import java.util.Set;
  * <li><b>Shell casing geometry.</b> Cubes under a bone named {@code shell_casing}, {@code bullet_casing}, {@code casing},
  *     {@code shell}, {@code cartridge} or {@code brass} ({@link #isCasingName}: the whole name must be made of those words)
  *     are the brass this gun ejects: they are left out of the first-person rig and compiled, with the weapon's own
- *     embedded textures, into an item model of their own ({@code <model>__casing}, {@link #casingModel}) that
+ *     embedded textures, into an item model of their own ({@code <model>__casing}, by the pack generator) that
  *     {@link Casings} spawns as the physical shell. No separate casing .bbmodel or texture folder is needed then.</li>
  * <li><b>Muzzle flash geometry</b> has worked this way since 0.21: a cube or group named {@code flash} / {@code muzzle_flash}
  *     is hidden except on the fire frames. 0.37 adds the full-bright brightness override and a random roll per shot on
@@ -125,6 +125,8 @@ final class BBModelLocatorAndVFXCompiler {
             l.rotation = vec(e.get("rotation"));
             l.parentUuid = parents.get(l.uuid);
             l.role = roleOf(l.name);
+            // 0.45: a real locator may carry the bare slot name (grip, sight, stock, side, magazine); a BONE of that name is a part of the gun
+            if (l.role == null) l.role = WeaponBallisticsOriginSolver.Role.mountOf(normalise(l.name));
             out.add(l);
         }
         return out;
@@ -159,66 +161,6 @@ final class BBModelLocatorAndVFXCompiler {
         double[] v = role == WeaponBallisticsOriginSolver.Role.SHELL_EJECT ? ejectLocal : new double[]{0, 0, -1};
         return new double[]{ R[0][0]*v[0]+R[0][1]*v[1]+R[0][2]*v[2], R[1][0]*v[0]+R[1][1]*v[1]+R[1][2]*v[2], R[2][0]*v[0]+R[2][1]*v[1]+R[2][2]*v[2] };
     }
-
-    // ------------------------------------------------------------------ the casing model
-
-    /** One casing cube as placed in the gun at rest: an axis-aligned box in model pixels and its Blockbench faces. */
-    record CasingBox(double[] from, double[] to, JsonObject faces, boolean boxUv) { }
-
-    /**
-     * The casing item model: the brass boxes recentred on (8, 8, 8) and scaled so the longest extent is
-     * {@code targetLengthPx} (the shipped placeholder casing is 4 px long, so config casings.scale means the same for
-     * both), with the weapon's textures and UVs. {@code uvOf} maps a Blockbench face to {uv0, uv1, uv2, uv3 in 16ths,
-     * texture index} or null to drop the face.
-     */
-    static JsonObject casingModel(List<CasingBox> boxes, JsonObject textures, java.util.function.Function<JsonObject, double[]> uvOf, double targetLengthPx) {
-        double[] lo = {1e9, 1e9, 1e9}, hi = {-1e9, -1e9, -1e9};
-        for (CasingBox b : boxes) for (int i = 0; i < 3; i++) { lo[i] = Math.min(lo[i], Math.min(b.from()[i], b.to()[i])); hi[i] = Math.max(hi[i], Math.max(b.from()[i], b.to()[i])); }
-        double longest = Math.max(1e-6, Math.max(hi[0] - lo[0], Math.max(hi[1] - lo[1], hi[2] - lo[2])));
-        double k = targetLengthPx > 0 ? targetLengthPx / longest : 1.0;
-        k = Math.min(k, 23.9 / Math.max(1e-6, longest / 2 * k > 0 ? longest / 2 : 1));   // never beyond the Java range
-        double[] c = {(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2};
-        JsonArray elements = new JsonArray();
-        String[] FACE = {"north", "south", "east", "west", "up", "down"};
-        for (CasingBox b : boxes) {
-            JsonObject e = new JsonObject();
-            JsonArray from = new JsonArray(), to = new JsonArray();
-            for (int i = 0; i < 3; i++) {
-                double a = 8 + (Math.min(b.from()[i], b.to()[i]) - c[i]) * k, z = 8 + (Math.max(b.from()[i], b.to()[i]) - c[i]) * k;
-                from.add(round(Math.max(-16, Math.min(32, a)))); to.add(round(Math.max(-16, Math.min(32, z))));
-            }
-            e.add("from", from); e.add("to", to);
-            JsonObject faces = new JsonObject();
-            for (String f : FACE) {
-                if (b.faces() == null || !b.faces().has(f) || !b.faces().get(f).isJsonObject()) continue;
-                double[] uv = uvOf.apply(b.faces().getAsJsonObject(f));
-                if (uv == null) continue;
-                JsonObject face = new JsonObject();
-                JsonArray ua = new JsonArray(); for (int i = 0; i < 4; i++) ua.add(round(uv[i]));
-                face.add("uv", ua);
-                face.addProperty("texture", "#" + (int) uv[4]);
-                if (b.faces().getAsJsonObject(f).has("rotation")) face.addProperty("rotation", (int) b.faces().getAsJsonObject(f).get("rotation").getAsDouble());
-                faces.add(f, face);
-            }
-            if (faces.size() == 0) continue;
-            e.add("faces", faces);
-            elements.add(e);
-        }
-        JsonObject model = new JsonObject();
-        model.add("textures", textures.deepCopy());
-        model.add("elements", elements);
-        JsonObject display = new JsonObject();
-        JsonObject fixed = new JsonObject();
-        JsonArray r = new JsonArray(); r.add(0); r.add(0); r.add(0);
-        JsonArray t = new JsonArray(); t.add(0); t.add(0); t.add(0);
-        JsonArray s = new JsonArray(); s.add(1); s.add(1); s.add(1);
-        fixed.add("rotation", r); fixed.add("translation", t); fixed.add("scale", s);
-        display.add("fixed", fixed);
-        model.add("display", display);
-        return model;
-    }
-
-    private static double round(double v) { return Math.round(v * 1000.0) / 1000.0; }
 
     // ------------------------------------------------------------------ small maths (the pack generator's conventions)
 

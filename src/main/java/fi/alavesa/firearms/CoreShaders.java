@@ -262,10 +262,14 @@ final class CoreShaders {
         }
         """;
 
+    /** Where the client reads the item vertex shader from (26.3: one shader for every item model; the per-render-type files of
+     *  older versions, rendertype_item_entity_translucent_cull and friends, no longer exist). */
+    static final String ITEM_PATH = "assets/minecraft/shaders/core/item.vsh";
+
     /** The shader files for the pack. */
     static Map<String, byte[]> files(boolean viewmodelShader, boolean hideNearLines) {
         Map<String, byte[]> out = new LinkedHashMap<>();
-        if (viewmodelShader) out.put("assets/minecraft/shaders/core/item.vsh", ITEM_VSH.getBytes(StandardCharsets.UTF_8));
+        if (viewmodelShader) out.put(ITEM_PATH, ITEM_VSH.getBytes(StandardCharsets.UTF_8));
         if (hideNearLines) out.put("assets/minecraft/shaders/core/rendertype_lines.vsh", LINES_VSH.getBytes(StandardCharsets.UTF_8));
         return out;
     }

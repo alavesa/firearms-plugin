@@ -479,7 +479,7 @@ public final class PixelBloodManager implements Listener {
             Boolean c = occluding.get(k);
             if (c != null) return c;
             boolean r = true;   // unloaded = treat as blocked, never load a chunk
-            if (y >= world.getMinHeight() && y < world.getMaxHeight() && world.isChunkLoaded(x >> 4, z >> 4)) r = world.getBlockAt(x, y, z).getType().isOccluding();
+            if (y >= world.getMinHeight() && y < world.getMaxHeight() && world.isChunkLoaded(x >> 4, z >> 4)) { Block o = world.getBlockAt(x, y, z); r = o.getType().isOccluding() || Ballistics.wet(o); }   // blood dissolves in water: no puddle under it
             occluding.put(k, r);
             return r;
         }
@@ -540,6 +540,11 @@ public final class PixelBloodManager implements Listener {
     @EventHandler(ignoreCancelled = true) public void onExplode(BlockExplodeEvent e) { for (Block b : e.blockList()) erase(b, true); }
     @EventHandler(ignoreCancelled = true) public void onEntityExplode(EntityExplodeEvent e) { for (Block b : e.blockList()) erase(b, true); }
     @EventHandler(ignoreCancelled = true) public void onPlace(BlockPlaceEvent e) { if (e.getBlockPlaced().getType().isOccluding()) erase(e.getBlockPlaced(), false); }
+
+    /** A piston carries blocks away and pushes them over the pixels in front of them (0.45). */
+    @EventHandler(ignoreCancelled = true, priority = org.bukkit.event.EventPriority.MONITOR) public void onExtend(org.bukkit.event.block.BlockPistonExtendEvent e) { pushed(e.getBlocks(), e.getDirection()); erase(e.getBlock().getRelative(e.getDirection()), false); }
+    @EventHandler(ignoreCancelled = true, priority = org.bukkit.event.EventPriority.MONITOR) public void onRetract(org.bukkit.event.block.BlockPistonRetractEvent e) { pushed(e.getBlocks(), e.getDirection()); }
+    private void pushed(List<Block> blocks, org.bukkit.block.BlockFace dir) { for (Block b : blocks) { erase(b, true); erase(b.getRelative(dir), false); } }
 
     @EventHandler public void onChunkUnload(ChunkUnloadEvent e) {
         UUID wid = e.getWorld().getUID();
