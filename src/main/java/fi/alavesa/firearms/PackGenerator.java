@@ -735,8 +735,8 @@ public final class PackGenerator {
             } catch (Throwable ex) {
                 snap.rollback();
                 StackTraceElement at = ex.getStackTrace().length > 0 ? ex.getStackTrace()[0] : null;
-                warnings.add(name + ".bbmodel could not be converted - placeholder used. Cause: " + ex.getClass().getSimpleName() + (ex.getMessage() != null ? ": " + ex.getMessage() : "") + (at != null ? " (at " + at.getMethodName() + ":" + at.getLineNumber() + ")" : "") + " - please send this .bbmodel to the developer");
-                plugin.getLogger().log(java.util.logging.Level.WARNING, "[Firearms] " + name + ".bbmodel failed to convert", ex);
+                warnings.add(name + ".bbmodel could not be converted - placeholder used. Cause: " + ex.getClass().getSimpleName() + (ex.getMessage() != null ? ": " + ex.getMessage() : "") + (at != null ? " (at " + at.getMethodName() + ":" + at.getLineNumber() + ")" : "") + (ex instanceof IOException ? "" : " - please send this .bbmodel to the developer"));
+                plugin.getLogger().log(java.util.logging.Level.WARNING, "[Firearms] " + name + ".bbmodel failed to convert", ex instanceof IOException ? null : ex);
                 failed.add(name);
             }
         } else if (kind.equals("gun")) {

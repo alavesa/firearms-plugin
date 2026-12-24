@@ -4,7 +4,7 @@
 # config.yml stats.max - keep the guns spread out on those scales so they feel different.
 #  model          custom_model_data string = the .bbmodel file name in plugins/Firearms/models (without .bbmodel)
 #  weight         kg - walk-speed penalty while held (config weight.speed-per-kg)
-#  fire-mode      semi | auto | "semi,auto" (right-click switches; the first one listed is the default)
+#  fire-mode      semi | auto | "semi,auto" (both = starts AUTO, /firearms mode switches the gun in hand)
 #  fire-rate      rounds per second (auto: spray cadence; semi: the fastest you may click)
 #  damage         damage dealt to whoever is shot, in HALF-hearts (4.0 = 2 hearts), at full strength (within
 #                 hitscan-range); falls off to falloff-min at range; -10%/wall layer (config penetration-damage);
@@ -141,7 +141,7 @@ guns:
     name: "&fRifle"
     model: rifle
     weight: 3.6
-    fire-mode: "semi,auto"   # right-click switches
+    fire-mode: "semi,auto"   # /firearms mode switches
     fire-rate: 8
     damage: 6.0
     magazine: 30

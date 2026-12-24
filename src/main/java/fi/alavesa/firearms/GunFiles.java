@@ -120,8 +120,8 @@ final class GunFiles {
         if (in.tree.size() > 60) s.append("#   ... and ").append(in.tree.size() - 60).append(" more groups\n");
         s.append("# Hand bones: ").append(in.handBones.isEmpty() ? "none (name a group left_hand / right_hand to show the player's own skin)" : oneLine(String.join(", ", in.handBones))).append('\n');
         for (String e : in.errors) s.append("# ERROR: ").append(oneLine(e)).append('\n');
-        s.append('\n').append("name: ").append(quote("&f" + title(id))).append('\n').append("model: ").append(quote(model)).append("        # plugins/Firearms/models/").append(oneLine(fileName.isEmpty() ? model + ".bbmodel" : fileName)).append('\n');
-        s.append("weight: 3.5                # kg: slows the holder down\n\n# --- shooting\nfire-mode: \"semi,auto\"     # semi | auto | \"semi,auto\" (switched with /fa mode)\nfire-rate: 9               # rounds per second\ndamage: 6.0                # half-hearts per hit\n");
+        s.append('\n').append("name: ").append(quote("&f" + title(id))).append('\n').append("model: ").append(quote(model)).append("        # plugins/Firearms/models/").append(oneLine(model + ".bbmodel")).append('\n');
+        s.append("weight: 3.5                # kg: slows the holder down\n\n# --- shooting\nfire-mode: \"semi,auto\"     # semi | auto | \"semi,auto\" (both = starts AUTO, /fa mode switches)\nfire-rate: 9               # rounds per second\ndamage: 6.0                # half-hearts per hit\n");
         if (d.mag() != null) s.append("magazine: ").append(d.capacity()).append("\nmag: ").append(quote(d.mag())).append("        # a magazine of mags.yml\n");
         else s.append("magazine: 30\nmag: none                  # no magazine in mags.yml: loaded round by round\npump-action: true\nammo: ").append(quote(d.ammo() == null ? "" : d.ammo())).append("        # a round of mags.yml ammo:\n");
         GunModelInspector.Anim reload = in.clips.get("reload"), equip = in.clips.get("equip");

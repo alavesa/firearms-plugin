@@ -206,7 +206,7 @@ final class GunAdmin {
                     List<Line> lines = checkGun(e.getKey(), e.getValue() instanceof GunModelInspector.Info in ? in : null, e.getValue() instanceof String m ? m : null);
                     long f = lines.stream().filter(l -> l.level() == Level.FAIL).count(), wa = lines.stream().filter(l -> l.level() == Level.WARN).count();
                     fail += f; warn += wa;
-                    say(s, e.getKey().id() + " (" + plugin.registry.sourceOf(e.getKey().id()) + ", " + e.getKey().model() + ".bbmodel): " + (f > 0 ? f + " error(s), " : "") + (wa > 0 ? wa + " warning(s)" : f > 0 ? "" : "all good"), f > 0 ? NamedTextColor.RED : wa > 0 ? NamedTextColor.YELLOW : NamedTextColor.GREEN);
+                    say(s, e.getKey().id() + " (" + plugin.registry.sourceOf(e.getKey().id()) + ", " + e.getKey().model() + ".bbmodel): " + (f > 0 ? f + " error(s)" + (wa > 0 ? ", " : "") : "") + (wa > 0 ? wa + " warning(s)" : f > 0 ? "" : "all good"), f > 0 ? NamedTextColor.RED : wa > 0 ? NamedTextColor.YELLOW : NamedTextColor.GREEN);
                     show(s, todo.size() == 1 ? lines : lines.stream().filter(l -> l.level() != Level.PASS).toList());
                 }
                 if (which.equalsIgnoreCase("all")) {
