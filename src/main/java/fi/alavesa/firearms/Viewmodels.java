@@ -30,7 +30,9 @@ public final class Viewmodels implements org.bukkit.command.CommandExecutor, Tab
         /** false = this player's client has View Bobbing off (they said so with /viewmodel bobbing off): no walk / run sway
          *  on their gun. A server cannot read that client option, so it is the player's own switch. */
         public boolean bobbing = true;
-        boolean isDefault() { return x == 0 && y == 0 && z == 0 && bobbing; }
+        /** 0.46: this player's own hand-flip choice (/viewmodel hands flip on|off); null = the gun's / config.yml's setting. */
+        public Boolean flipHands;
+        boolean isDefault() { return x == 0 && y == 0 && z == 0 && bobbing && flipHands == null; }
     }
 
     static final double MAX = 5.0;
@@ -64,12 +66,13 @@ public final class Viewmodels implements org.bukkit.command.CommandExecutor, Tab
             var sec = y.getConfigurationSection(id);
             if (sec == null) continue;
             // 0.26 wrote per-gun sections ("*" / gun id, in blocks); only the "*" one is carried over, in pixels
-            if (sec.contains("x")) read(u, sec.getDouble("x"), sec.getDouble("y"), sec.getDouble("z"), sec.getBoolean("bobbing", true));
+            if (sec.contains("x")) read(u, sec.getDouble("x"), sec.getDouble("y"), sec.getDouble("z"), sec.getBoolean("bobbing", true), sec.contains("flip-hands") ? sec.getBoolean("flip-hands") : null);
             else if (sec.getConfigurationSection("*") != null) { var g = sec.getConfigurationSection("*"); read(u, g.getDouble("x") * 16, g.getDouble("y") * 16, g.getDouble("z") * 16, true); }
         }
     }
-    private void read(UUID u, double x, double y, double z, boolean bobbing) {
-        Setting s = new Setting(); s.x = clamp(x); s.y = clamp(y); s.z = clamp(z); s.bobbing = bobbing;
+    private void read(UUID u, double x, double y, double z, boolean bobbing) { read(u, x, y, z, bobbing, null); }
+    private void read(UUID u, double x, double y, double z, boolean bobbing, Boolean flip) {
+        Setting s = new Setting(); s.x = clamp(x); s.y = clamp(y); s.z = clamp(z); s.bobbing = bobbing; s.flipHands = flip;
         if (!s.isDefault()) settings.put(u, s);
     }
 
@@ -78,7 +81,7 @@ public final class Viewmodels implements org.bukkit.command.CommandExecutor, Tab
     private void save() {
         if (broken) return;
         YamlConfiguration y = new YamlConfiguration();
-        for (var e : settings.entrySet()) { String k = e.getKey().toString(); y.set(k + ".x", e.getValue().x); y.set(k + ".y", e.getValue().y); y.set(k + ".z", e.getValue().z); if (!e.getValue().bobbing) y.set(k + ".bobbing", false); }
+        for (var e : settings.entrySet()) { String k = e.getKey().toString(); y.set(k + ".x", e.getValue().x); y.set(k + ".y", e.getValue().y); y.set(k + ".z", e.getValue().z); if (!e.getValue().bobbing) y.set(k + ".bobbing", false); if (e.getValue().flipHands != null) y.set(k + ".flip-hands", e.getValue().flipHands); }
         try { GunFiles.save(y, file); } catch (Exception ex) { plugin.getLogger().warning("viewmodels.yml could not be saved: " + ex.getMessage()); }
     }
 
@@ -87,6 +90,15 @@ public final class Viewmodels implements org.bukkit.command.CommandExecutor, Tab
         Setting s = settings.get(p.getUniqueId());
         if (s == null) { s = new Setting(); settings.put(p.getUniqueId(), s); }
         s.bobbing = on;
+        if (s.isDefault()) settings.remove(p.getUniqueId());
+        save();
+    }
+
+    /** The player's own hand-flip choice: true / false, null = follow the gun's and config.yml's setting (/viewmodel hands flip on|off|default). */
+    public void setFlipHands(Player p, Boolean flip) {
+        Setting s = settings.get(p.getUniqueId());
+        if (s == null) { s = new Setting(); settings.put(p.getUniqueId(), s); }
+        s.flipHands = flip;
         if (s.isDefault()) settings.remove(p.getUniqueId());
         save();
     }
@@ -108,7 +120,7 @@ public final class Viewmodels implements org.bukkit.command.CommandExecutor, Tab
         if (args.length == 0 || args[0].equalsIgnoreCase("help")) { help(p); return true; }
         if (!apply(p, args)) { help(p); return true; }
         Setting now = of(p);
-        if (args[0].equalsIgnoreCase("bobbing") || args[0].equalsIgnoreCase("sway")) return true;
+        if (args[0].equalsIgnoreCase("bobbing") || args[0].equalsIgnoreCase("sway") || args[0].equalsIgnoreCase("hands")) return true;
         p.sendMessage(Component.text("Viewmodel offset: right " + fmt(now.x) + ", up " + fmt(now.y) + ", forward " + fmt(now.z) + (now.isDefault() ? " (stock)" : "") + (now.bobbing ? "" : "; walk/run sway off"), NamedTextColor.GREEN));
         return true;
     }
@@ -119,6 +131,25 @@ public final class Viewmodels implements org.bukkit.command.CommandExecutor, Tab
         int i = sub.equals("offset") || sub.equals("set") ? 1 : 0;
         if (sub.equals("reset")) { settings.remove(p.getUniqueId()); }
         else if (sub.equals("show") || sub.equals("get")) { }
+        else if (sub.equals("hands") || sub.equals("hand")) {
+            // /viewmodel hands flip on|off|default  - which arm's skin each hand wears (0.46)
+            String what = args.length > 1 ? args[1].toLowerCase(Locale.ROOT) : "";
+            if (!what.equals("flip") && !what.equals("show") && !what.isEmpty()) return false;
+            if (what.equals("flip")) {
+                if (args.length < 3) return false;
+                String v = args[2].toLowerCase(Locale.ROOT);
+                Boolean flip;
+                if (v.equals("on") || v.equals("true") || v.equals("yes")) flip = Boolean.TRUE;
+                else if (v.equals("off") || v.equals("false") || v.equals("no")) flip = Boolean.FALSE;
+                else if (v.equals("default") || v.equals("reset") || v.equals("auto")) flip = null;
+                else return false;
+                setFlipHands(p, flip);
+                plugin.refreshHandSkins(p);
+            }
+            Boolean now = of(p).flipHands;
+            p.sendMessage(Component.text("Hand texture flip: " + (now == null ? "default (the gun's / server setting: " + (plugin.getConfig().getBoolean("hands.flip", false) ? "flipped" : "normal") + ")" : now ? "ON (each hand wears the other arm's skin, mirrored)" : "OFF (normal)"), NamedTextColor.GREEN));
+            return true;
+        }
         else if (sub.equals("bobbing") || sub.equals("sway")) {
             if (args.length < 2) return false;
             String v = args[1].toLowerCase(Locale.ROOT);
@@ -133,6 +164,7 @@ public final class Viewmodels implements org.bukkit.command.CommandExecutor, Tab
             if (args.length < i + 3) return false;
             Setting s = new Setting();
             s.bobbing = of(p).bobbing;   // moving the gun must not switch the walk sway back on
+            s.flipHands = of(p).flipHands;
             try {
                 for (int k = i; k < i + 3; k++) if (!Double.isFinite(Double.parseDouble(args[k]))) return false;   // "NaN" parses, and a NaN pose hides the gun
                 s.x = clamp(Double.parseDouble(args[i]));
@@ -149,6 +181,7 @@ public final class Viewmodels implements org.bukkit.command.CommandExecutor, Tab
     private void help(Player p) {
         p.sendMessage(Component.text("/viewmodel <right> <up> <forward>   move your guns on screen; each -5..5, 1 = one sixteenth of a block (a model pixel)", NamedTextColor.YELLOW));
         p.sendMessage(Component.text("/viewmodel reset   |   /viewmodel show   |   /viewmodel bobbing on|off   (off = your client has View Bobbing off: no walk / run sway)", NamedTextColor.YELLOW));
+        p.sendMessage(Component.text("/viewmodel hands flip on|off|default   (on = each hand wears the OTHER arm's skin, mirrored - for a skin whose arms look wrong the way round)", NamedTextColor.YELLOW));
         p.sendMessage(Component.text("Yours only, every gun, applied at once; no pack reload.", NamedTextColor.GRAY));
     }
 
@@ -157,8 +190,10 @@ public final class Viewmodels implements org.bukkit.command.CommandExecutor, Tab
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
         List<String> out = new ArrayList<>();
-        if (args.length == 1) out.addAll(List.of("0", "reset", "show", "bobbing"));
+        if (args.length == 1) out.addAll(List.of("0", "reset", "show", "bobbing", "hands"));
         else if (args.length == 2 && args[0].equalsIgnoreCase("bobbing")) out.addAll(List.of("on", "off"));
+        else if (args.length == 2 && args[0].equalsIgnoreCase("hands")) out.addAll(List.of("flip", "show"));
+        else if (args.length == 3 && args[0].equalsIgnoreCase("hands")) out.addAll(List.of("on", "off", "default"));
         else if (args.length <= 3) out.add("0");
         String last = args.length == 0 ? "" : args[args.length - 1].toLowerCase(Locale.ROOT);
         out.removeIf(x -> !x.startsWith(last));

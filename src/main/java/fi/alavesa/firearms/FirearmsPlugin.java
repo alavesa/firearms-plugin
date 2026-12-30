@@ -53,6 +53,8 @@ public final class FirearmsPlugin extends JavaPlugin {
     /** Where shots and casings leave the gun: the .bbmodel's barrel / shell_eject locators through the live rig (0.37). */
     public WeaponBallisticsOriginSolver origins() { return origins; }
     public Viewmodels viewmodels() { return viewmodels; }
+    /** Re-colour the hands of every gun this player carries (after a skin change or a hand-flip switch). */
+    public void refreshHandSkins(org.bukkit.entity.Player p) { if (controller != null) controller.refreshArms(p); }
     /** 0.42: per-weapon ADS / flashlight screen shaders (imported Shadertoy files). */
     public PostEffectTriggerController shaderTriggers() { return shaderTriggers; }
 

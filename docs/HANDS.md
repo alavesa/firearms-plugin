@@ -68,3 +68,31 @@ Each skin pixel is a quad, baked by the client for every frame the hand appears 
 memory*): a pair of 4x12 arms with all faces visible is about 400 quads per frame. Model only the faces that
 can be seen from the camera (the back and inner faces of an arm never are), and prefer the display rig for
 guns with long animations - there the hands cost one entity each and nothing per frame.
+
+## 6. Flipping, ignoring animations, hiding (0.46)
+
+**Hands outside first person.** `hands.hide-outside-first-person: true` (default) leaves every piece of a hand out of the
+item's rest model: the skin pixels *and* gloves, sleeves and other hand-bone cubes that sit on their own texture, and the
+non-skin faces of a hand cube. A gun on the ground, in an item frame, in the inventory or in third person shows no hands;
+the hands exist in the first-person frames and the display rig only. `false` brings back the old behaviour (own-texture
+hand cubes stay on the gun everywhere). A cube counts as a hand when its bone (or its own name) is made of hand words
+(`left_hand`, `righthand2`, `arm_r` ... see section 1b); the rest of the gun is never touched.
+
+**Flip the arm textures.** Every hand can wear the *other* arm's skin, mirrored the way the skin lays the two arms out (the
+left arm front is the right arm front mirrored): a logo or a scar on one arm shows on the opposite hand, and an
+auto-remapped hand that came out the wrong way round is put right.
+- server default: `hands.flip: true` in config.yml
+- one gun: `anim: { hands-flip: true }` in its guns.yml entry
+- one player: `/viewmodel hands flip on|off|default` (wins over both; `/viewmodel hands` shows it). No pack rebuild: it
+  rewrites the colours on the guns the player carries.
+
+**Animations the hands ignore.** `hands.ignore-animations: [reload, "inspect*"]` (config.yml, every gun) and
+`anim: { hands-ignore: [...] }` (one gun, added to the global list) name the clips whose hand keyframes do not fit the model.
+Names are the plugin's clip names (`reload`, `inspect`, `draw`, `fire`...) or the animation's own name in the .bbmodel; `*`
+matches anything. While such a clip plays the hands do **not** disappear: they keep their holding pose.
+- `hands.ignore-mode: gun` (default, per gun `hands-ignore-mode`): the hands stay attached to the gun model - they follow
+  every bone that moves the gun (recoil, inspect turning the whole gun) but not their own hand bones, so they behave like
+  part of the model that does not move by itself.
+- `static`: the hands stay exactly where the holding pose puts them, whatever moves.
+The holding pose (`static`) is never ignored. Baked into the pack: run `/firearms pack`; the report lists the clips that
+matched (`<gun>: hands ignore [reload] - ...`).

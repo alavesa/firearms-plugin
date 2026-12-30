@@ -1158,6 +1158,7 @@ public final class PackGenerator {
         boolean beam, lens;   // 0.38 flashlight: the beam cone (shown, full bright, only while the light is on) / the lens (full bright while on)
         boolean casing;  // the brass modelled in the .bbmodel (0.37): compiled into the gun's own casing model, left out of the rig
         int tint = -1;   // >= 0: a skin pixel quad (hands) - face texture #skin, this tint index
+        boolean fpOnly;  // 0.46: a hand piece without skin pixels (glove, sleeve, the non-skin faces of a hand cube): drawn in first person only
         boolean mirror, boxUv; double[] uvOffset = {0, 0};
     }
 
@@ -1477,7 +1478,11 @@ public final class PackGenerator {
         if (handWords.isEmpty()) handWords = List.of("hand", "arm");
         Map<String, Cube> plainCubes = new LinkedHashMap<>(), classicCubes = new LinkedHashMap<>(), slimCubes = new LinkedHashMap<>();
         List<int[]> orderC = new ArrayList<>(), orderS = new ArrayList<>();
-        boolean hasHands = false, hasSlim = false;
+        boolean hasHands = false, hasSlim = false, hasGlove = false;
+        // 0.46: hands.hide-outside-first-person - every piece of a hand (also gloves / sleeves on their own texture) is drawn in
+        // first person only; the item on the ground, in an item frame, in the inventory or in third person shows no hands
+        final boolean hideHandsElsewhere = plugin.getConfig().getBoolean("hands.hide-outside-first-person", true);
+        java.util.Set<String> handOriginals = new java.util.HashSet<>();
         int remapped = 0, sleeves = 0, remapCapped = 0;
         if (plugin.getConfig().getBoolean("hands.enabled", true)) {
             boolean autoRemap = plugin.getConfig().getBoolean("hands.auto-remap", true), sleeveLayer = plugin.getConfig().getBoolean("hands.sleeve-layer", true);
@@ -1532,7 +1537,13 @@ public final class PackGenerator {
                     if (remapCapped++ == 0) warnings.add(name + ": hands.max-skin-pixels (" + maxPixels + ") reached - further hand cubes keep their own texture (model the hands as single arm boxes, or raise the limit)");
                     hand = false;
                 }
+                if (!hand && hideHandsElsewhere && handBone && !c.flash && !c.beam && !c.lens && !c.casing) {
+                    c.fpOnly = true; hasGlove = true; handOriginals.add(c.uuid);   // a glove / a hand bone's own-texture cube: first person only
+                    classicCubes.put(c.uuid, c); slimCubes.put(c.uuid, c);
+                    continue;
+                }
                 if (!hand) { plainCubes.put(c.uuid, c); classicCubes.put(c.uuid, c); slimCubes.put(c.uuid, c); continue; }
+                handOriginals.add(c.uuid);   // its pieces (skin-pixel quads + the non-skin faces) replace it: the original is no plain cube
                 Cube sleeve = null;
                 if (!usesSkin) {
                     // hands painted from the gun's atlas (TaCZ exports...): re-point every face at the arm region of a 64x64 skin
@@ -1572,7 +1583,9 @@ public final class PackGenerator {
             report.add(name + ": hands with player skin - " + orderC.size() + " classic / " + orderS.size() + " slim skin pixels" + (hasSlim ? "" : " (no _slim group: slim players get the classic hands)")
                 + (remapped > 0 ? "; " + remapped + " hand cube(s) auto-remapped onto the skin's arm region" + (sleeves > 0 ? " + " + sleeves + " sleeve layer(s)" : "") : ""));
         }
-        final boolean handsOn = hasHands, slimOn = hasSlim;
+        final boolean handsOn = hasHands || hasGlove, slimOn = hasSlim;
+        final Map<String, Cube> restCubes = new LinkedHashMap<>(cubes);   // what the item shows everywhere: no hand pieces
+        for (String u : handOriginals) restCubes.remove(u);
         final Map<String, Cube> cubesC = classicCubes, cubesS = slimCubes;
         // Coordinates stay Blockbench's own: every part is recentred on its pivot and, only when it is longer than the Java
         // range, scaled on its own with the exact inverse in its matrix (writeGeometry, part.k).
@@ -1637,7 +1650,8 @@ public final class PackGenerator {
         if (!unknown.isEmpty()) report.add(name + ": not baked (no clip plays them): " + unknown + " - name them after a clip (anim.names) or set anim.bake-unknown: true");
         List<Clip> clipList = new ArrayList<>();
         for (var pe : picked) clipList.add(pe.getValue());
-        CompositeModel comp = new CompositeModel(name, mpath, cubes, cubesC, cubesS, bones, textures, display, texIndex, texRes, flashAt, handsOn, slimOn, hideGroups, base, clipList, false);
+        CompositeModel comp = new CompositeModel(name, mpath, restCubes, cubesC, cubesS, bones, textures, display, texIndex, texRes, flashAt, handsOn, slimOn, hideGroups, base, clipList, false);
+        configureHandIgnore(name, comp, picked, handWords, handsOn);
         if (casingCubes > 0) casingModel(name, mpath, cubes, bones, textures, texIndex, texRes, base);
         // display mode: the first-person gun is a rig of client-side item_display entities (one per part, interpolated by
         // the client); the pack then holds only the part geometry, no frames at all. Config anim.mode: display, or per gun.
@@ -1974,6 +1988,29 @@ public final class PackGenerator {
         return sb.toString();
     }
 
+    /**
+     * 0.46: the animations the hands of this gun ignore - config.yml hands.ignore-animations / hands.ignore-mode, extended by the
+     * gun's own {@code anim: hands-ignore: [...]} / {@code hands-ignore-mode:} in guns.yml. The clips found are marked on the
+     * model; the frames of those clips are then baked with the hands in their holding pose (see HandAnimationPolicy).
+     */
+    private void configureHandIgnore(String name, CompositeModel comp, List<Map.Entry<String, Clip>> picked, List<String> handWords, boolean handsOn) {
+        comp.handWords = handWords;
+        List<String> globs = new ArrayList<>(plugin.getConfig().getStringList("hands.ignore-animations"));
+        HandAnimationPolicy.Mode mode = HandAnimationPolicy.Mode.parse(plugin.getConfig().getString("hands.ignore-mode", "gun"), HandAnimationPolicy.Mode.GUN);
+        var cfg = currentGun == null ? null : currentGun.animCfg();
+        if (cfg != null) {
+            globs.addAll(cfg.getStringList("hands-ignore"));
+            mode = HandAnimationPolicy.Mode.parse(cfg.getString("hands-ignore-mode", null), mode);
+        }
+        HandAnimationPolicy policy = new HandAnimationPolicy(globs, mode);
+        if (policy.isEmpty()) return;
+        if (!handsOn) { report.add(name + ": hands-ignore is set but this model has no hands (no hand bone / skin cubes) - nothing to do"); return; }
+        comp.handsIgnoreMode = policy.mode;
+        List<String> hit = new ArrayList<>();
+        for (var pe : picked) if (policy.ignores(pe.getKey(), pe.getValue().name)) { comp.handsIgnore.add(pe.getValue()); hit.add(pe.getKey()); }
+        report.add(name + ": hands ignore " + (hit.isEmpty() ? "(no baked animation matches " + globs + ")" : hit) + " - " + (policy.mode == HandAnimationPolicy.Mode.GUN ? "they keep the holding pose but stay attached to the gun model" : "they stay fixed in the holding pose"));
+    }
+
     /** One hand cube -> one thin quad per skin pixel of every face that uses the skin texture (faces with other
      *  textures stay as one cube). The quads keep the cube's bone/origin/rotation so they animate with it. */
     private List<Cube> explode(Cube c, Map<String, Integer> texIndex, List<BufferedImage> texImg, List<double[]> texRes, List<int[]> order) {
@@ -2028,7 +2065,7 @@ public final class PackGenerator {
         if (rest.size() > 0) {
             Cube keep = new Cube();
             keep.uuid = c.uuid + "_rest"; keep.name = c.name; keep.bone = c.bone; keep.origin = c.origin; keep.rotation = c.rotation;
-            keep.from = c.from; keep.to = c.to; keep.inflate = c.inflate; keep.faces = rest;
+            keep.from = c.from; keep.to = c.to; keep.inflate = c.inflate; keep.faces = rest; keep.fpOnly = true;
             out.add(keep);
         }
         return out;
@@ -2241,6 +2278,11 @@ public final class PackGenerator {
         final Clip base;                                     // the base pose (static_idle), layered under everything
         int boneParts, displayParts, hiddenByGroup, alwaysHidden, folded, casingLeftOut;
         final List<String> groupNames = new ArrayList<>();
+        /** 0.46: clips during which the hand parts ignore the clip (HandAnimationPolicy), and the hand-bone words that decide which bones are hand bones */
+        final java.util.Set<Clip> handsIgnore = new java.util.HashSet<>();
+        HandAnimationPolicy.Mode handsIgnoreMode = HandAnimationPolicy.Mode.GUN;
+        List<String> handWords = List.of("hand", "arm");
+        private final Map<Bone, Boolean> handBoneMemo = new HashMap<>();
         final java.util.Set<String> animated = new java.util.HashSet<>();   // bones some clip moves: the only ones that need a part of their own
 
         /** A part = one sub-model following one ANIMATED bone (its owner). Every cube under static groups below that
@@ -2334,8 +2376,8 @@ public final class PackGenerator {
             };
             for (Cube c : all.values()) if (c.tint < 0) add.accept(c, c.flash ? 3 : c.beam ? 5 : c.lens ? 6 : 0);      // plain cubes (+ model flash, beam, lens)
             if (hands) {
-                for (Cube c : classic.values()) if (c.tint >= 0) add.accept(c, 1);
-                if (slim) for (Cube c : slimCubes.values()) if (c.tint >= 0) add.accept(c, 2);
+                for (Cube c : classic.values()) if (c.tint >= 0 || c.fpOnly) add.accept(c, 1);
+                if (slim) for (Cube c : slimCubes.values()) if (c.tint >= 0 || c.fpOnly) add.accept(c, 2);
             }
             int bi = 0;
             for (var e : byBone.entrySet()) {
@@ -2405,12 +2447,12 @@ public final class PackGenerator {
         /** Every part's world matrix (gun px, 3x4 as 12 floats) at this pose, null = hidden (scaled away, or a flash
          *  part off a flash frame). The rig applies the gun's first-person display and the hand placement itself. */
         float[][] matrices(Clip clip, double t, boolean flashFrame) {
-            Map<Bone, double[][]> cache = new HashMap<>();
+            Map<Bone, double[][]> cache = new HashMap<>(), handCache = new HashMap<>();
             float[][] out = new float[parts.size()][];
             for (int i = 0; i < parts.size(); i++) {
                 Part part = parts.get(i);
                 if ((part.variant == 3 || part.variant == 4) && !flashFrame) continue;
-                double[][] M = mul(world(part.bone, clip, t, cache), part.extra);
+                double[][] M = mul(partWorld(part, clip, t, cache, handCache), part.extra);
                 double[] sc = new double[3];
                 for (int j = 0; j < 3; j++) sc[j] = Math.sqrt(M[0][j]*M[0][j] + M[1][j]*M[1][j] + M[2][j]*M[2][j]);
                 if (sc[0] < 0.01 || sc[1] < 0.01 || sc[2] < 0.01) continue;
@@ -2609,6 +2651,35 @@ public final class PackGenerator {
             return mul(mul(mul(translate(b.origin[0] + p[0], b.origin[1] + p[1], b.origin[2] + p[2]), rotZYX(r)), scale4(s)), translate(-b.origin[0], -b.origin[1], -b.origin[2]));
         }
 
+        /** Is this bone a hand bone, or does it hang under one? */
+        private boolean underHand(Bone b) {
+            if (b == null || b == root) return false;
+            Boolean m = handBoneMemo.get(b);
+            if (m != null) return m;
+            boolean r = BBModelHandSkinCompiler.isHandBoneName(b.name, handWords) || underHand(b.parent);
+            handBoneMemo.put(b, r);
+            return r;
+        }
+
+        /** 0.46: a hand part's world matrix while a clip the hands ignore plays: hand bones keep their holding pose; in GUN mode
+         *  every other bone still follows the clip (the hand stays attached to the gun model), in STATIC mode nothing does. */
+        private double[][] handWorld(Bone b, Clip clip, double t, Map<Bone, double[][]> cache) {
+            if (b == root || b == null) return identity();
+            double[][] w = cache.get(b);
+            if (w != null) return w;
+            boolean still = handsIgnoreMode == HandAnimationPolicy.Mode.STATIC || underHand(b);
+            double[][] local = still ? local(b, null, 0) : local(b, clip, t);
+            w = b.parent == null ? local : mul(handWorld(b.parent, clip, t, cache), local);
+            cache.put(b, w);
+            return w;
+        }
+
+        /** The matrix source for one part: a hand part under an ignored clip uses {@link #handWorld}. */
+        private double[][] partWorld(Part part, Clip clip, double t, Map<Bone, double[][]> cache, Map<Bone, double[][]> handCache) {
+            if (clip != null && (part.variant == 1 || part.variant == 2) && handsIgnore.contains(clip)) return handWorld(part.bone, clip, t, handCache);
+            return world(part.bone, clip, t, cache);
+        }
+
         /** Exact world matrix of a bone at this frame, full chain, rotation, position AND scale (scale 0 is how gun packs hide a
          *  spare magazine or a bullet). */
         private double[][] world(Bone b, Clip clip, double t, Map<Bone, double[][]> cache) {
@@ -2644,7 +2715,7 @@ public final class PackGenerator {
             boolean rest = clip == null;
             boolean animateThird = plugin.getConfig().getBoolean("third-person.animate", false);
             String[] ctxs = rest ? CTX : animateThird ? CTX_FP_TP : CTX_FP;
-            Map<Bone, double[][]> cache = new HashMap<>();
+            Map<Bone, double[][]> cache = new HashMap<>(), handCache = new HashMap<>();
             lastPrimary = null;
             List<Object[]> plain = new ArrayList<>(), classic = new ArrayList<>(), slimL = new ArrayList<>();
             StringBuilder sig = new StringBuilder();
@@ -2652,7 +2723,7 @@ public final class PackGenerator {
                 if ((part.variant == 3 || part.variant == 4) && !flashFrame) continue;
                 if (part.variant == 5) continue;   // the lamp's beam: shown by the rig while the light is on, never on the item others see
                 writeGeometry(part);
-                double[][] M = mul(world(part.bone, clip, t, cache), part.extra);
+                double[][] M = mul(partWorld(part, clip, t, cache, handCache), part.extra);
                 double[] Pw = apply(M, part.pivot);
                 // M's 3x3 is R * S (scale in the part's own frame): the column lengths are the scale, the rest the rotation
                 double[] sc = new double[3];

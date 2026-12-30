@@ -172,6 +172,20 @@ hands:
   sleeve-layer: true     # auto-remapped hands also carry the skin's second layer (sleeves) a quarter pixel out; a player
                          # whose skin has no sleeve there sees skin (the layer takes the pixel underneath)
   max-skin-pixels: 3000  # cap on skin-pixel quads per model from auto-remapped hands (a face gets a slice the size of the cube)
+  # 0.46: hands only exist in first person. true (default) = every piece of a hand - the skin pixels AND gloves / sleeves /
+  # hand-bone cubes on their own texture - is left out of the item's rest model, so a dropped gun, an item frame, the
+  # inventory and third person show the gun alone. false = the old behaviour (own-texture hand cubes stay on the gun).
+  hide-outside-first-person: true
+  # 0.46: flip the arm textures: every hand wears the OTHER arm's skin, mirrored (a logo on the left arm shows on the right
+  # hand). Per gun: anim: { hands-flip: true } in guns.yml; per player: /viewmodel hands flip on|off|default (wins over both).
+  flip: false
+  # 0.46: animations the hands ignore - they keep their holding pose instead of playing the clip's hand keyframes (and do NOT
+  # disappear). Names are the plugin's clip names (reload, inspect, draw...) or the .bbmodel animation's own name; * = anything.
+  # Per gun: anim: { hands-ignore: [reload, "inspect*"], hands-ignore-mode: gun } in guns.yml (added to this list).
+  ignore-animations: []
+  # gun    = the hands stay attached to the gun model: they follow every bone that moves the gun but not their own hand bones
+  # static = the hands stay exactly where the holding pose puts them, whatever moves
+  ignore-mode: gun
   empty-bone-arm: off    # TaCZ exports keep EMPTY lefthand/righthand bones (the mod drew the player's arms there). "shoulder"
                          # models a 4x12x4 skin arm hanging down the bone's local -Y from its origin, "hand" one running up +Y
                          # from it; off = nothing (the gun shows no hands). Unverified against TaCZ's own convention: try

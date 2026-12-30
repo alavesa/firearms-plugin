@@ -3,6 +3,7 @@
 Ray-based guns plugin for Paper 26.3 (compiled against the 26.3 Paper API since 0.38; the first-person rig, viewmodel and aiming verified on a real 26.3 client in 0.30).
 
 - LEFT-click fires; **hold** left on an AUTO gun to spray (0.36: barrier-free trigger - the client's mining stream on a zero-collision client-side envelope, read by a press / sustain / release state machine), SEMI = one per click
+- **0.46 hands**: `/viewmodel hands flip on|off|default` (each hand wears the other arm's skin, mirrored; also `hands.flip` / per gun `anim: hands-flip`), `hands.ignore-animations` / per gun `anim: hands-ignore` (the hands keep the holding pose and stay attached to the gun during those clips, they never disappear), and hands are drawn in first person only - dropped guns, item frames, inventory and third person show none (`hands.hide-outside-first-person`). See docs/HANDS.md section 6
 - **F** reloads: magazine swap, or one round at a time for pump-action guns (shooting interrupts and keeps what was loaded)
 - Ammo count shown on the item's durability bar
 - Weapon weight (walk-speed penalty), accuracy (hip / aim / moving / sprint / air), packet-driven smooth recoil

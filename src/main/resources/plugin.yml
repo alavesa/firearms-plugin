@@ -24,7 +24,7 @@ commands:
       /firearms reload
   viewmodel:
     description: Your own first-person gun offset (every gun, -5..5 per axis), applied at once
-    usage: "/viewmodel <right> <up> <forward> | reset | show   (admins also /viewmodel <player> ...)"
+    usage: "/viewmodel <right> <up> <forward> | reset | show | bobbing on|off | hands flip on|off|default   (admins also /viewmodel <player> ...)"
 permissions:
   firearms.use:
     default: true

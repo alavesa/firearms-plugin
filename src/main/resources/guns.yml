@@ -35,6 +35,10 @@
 #                 /firearms pack lists every group that holds cubes in pack-report.txt
 #  skip-animations  .bbmodel animations not baked at all, e.g. ["*_semi*", "inspect_1"] - gun packs made for other
 #                 systems carry fire-mode variants of every animation; each one baked is more frames in the pack
+#  anim:          hands-ignore: [reload, "inspect*"]   0.46: animations the first-person hands ignore (they keep the holding pose,
+#                 stay attached to the gun model, and do NOT disappear); hands-ignore-mode: gun | static (gun = they still ride
+#                 the bones that move the gun; static = fixed in the holding pose); hands-flip: true = each hand wears the
+#                 other arm's skin, mirrored (a player's /viewmodel hands flip on|off wins)
 #  FLASH          a cube or group named "flash" / "muzzle_flash" in the .bbmodel IS the muzzle flash: hidden normally,
 #                 shown on the fire frames with its own texture (no generated flash then)
 #  accuracy       hip-fire spread in degrees (0 = laser)

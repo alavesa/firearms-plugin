@@ -875,13 +875,28 @@ public final class Registry {
     }
 
     /** Write the holder's skin pixel colours into the gun's custom_model_data.colors (the arms' tints). */
+    /**
+     * 0.46: do this holder's hands wear the OTHER arm's skin (mirrored)? The player's own /viewmodel hands flip wins, then the
+     * gun's {@code anim: hands-flip:} in guns.yml, then {@code hands.flip} in config.yml (default off).
+     */
+    public boolean flipHands(org.bukkit.entity.Player holder, GunType type) {
+        var vm = plugin.viewmodels();
+        Boolean own = vm == null ? null : vm.of(holder).flipHands;
+        if (own != null) return own;
+        var cfg = type.animCfg();
+        if (cfg != null && cfg.contains("hands-flip")) return cfg.getBoolean("hands-flip");
+        return plugin.getConfig().getBoolean("hands.flip", false);
+    }
+
     public boolean applySkin(ItemStack gun, GunType type, org.bukkit.entity.Player holder) {
         boolean slim = ArmSkin.slim(holder);
         List<int[]> order = skinClassic.get(type.model());
         List<org.bukkit.Color> colors;
+        boolean flip = flipHands(holder, type);
         if (order != null) {                                     // hands modelled in the .bbmodel
-            List<int[]> use = slim && skinSlim.get(type.model()) != null && !skinSlim.get(type.model()).isEmpty() ? skinSlim.get(type.model()) : order;
-            colors = ArmSkin.colorsFor(holder.getUniqueId(), use);
+            boolean slimList = slim && skinSlim.get(type.model()) != null && !skinSlim.get(type.model()).isEmpty();
+            List<int[]> use = slimList ? skinSlim.get(type.model()) : order;
+            colors = ArmSkin.colorsFor(holder.getUniqueId(), use, slimList, flip);
         } else return false;
         if (colors == null) return false;
         // 0.37: every skin colour carries the shader's hand marker in its low bits (CoreShaders.markHandColor) - the only
@@ -895,7 +910,7 @@ public final class Registry {
         ItemMeta meta = gun.getItemMeta();
         if (meta == null) return false;
         NamespacedKey skinOf = new NamespacedKey(plugin, "skin_of");
-        String stamp = holder.getUniqueId() + ":" + (slim ? 1 : 0) + ":" + colors.size() + (plugin.getConfig().getBoolean("pack.viewmodel-shader", true) ? ":m" : "");
+        String stamp = holder.getUniqueId() + ":" + (slim ? 1 : 0) + ":" + colors.size() + (flip ? ":f" : "") + (plugin.getConfig().getBoolean("pack.viewmodel-shader", true) ? ":m" : "");
         if (stamp.equals(meta.getPersistentDataContainer().get(skinOf, PersistentDataType.STRING))) return false;
         var cmd = meta.getCustomModelDataComponent();
         cmd.setColors(colors);
