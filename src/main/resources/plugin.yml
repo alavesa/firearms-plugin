@@ -2,7 +2,7 @@ name: Firearms
 version: '${project.version}'
 main: fi.alavesa.firearms.FirearmsPlugin
 api-version: '1.21'
-softdepend: [RPEngine, NxGUI]
+softdepend: [RPEngine, NxGUI, PackCombiner]
 description: Ray-based guns - hold-to-spray, F reload, pump-action, magazines, hitscan + projectile, pass-through blocks, packet recoil, craters, .bbmodel pack generator.
 commands:
   firearms:
@@ -12,6 +12,8 @@ commands:
       /firearms list
       /firearms give <gun|mag|ammo|vest|helmet|shield|grenade id> [amount] [player]
       /firearms gun create <id> <file.bbmodel> | scan | validate [id|all]
+      /firearms gun handflip <gun> <left|right|both> <horizontal|vertical> <true|false>
+      /firearms gun handignore <gun> <add|remove|list> [animation] [left|right|both]
       /firearms doctor
       /firearms attachments
       /firearms shieldpose <shield> lowered|raised|lean|gun-raised|gun-lean offset|rotate|scale|reset ...

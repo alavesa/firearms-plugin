@@ -39,6 +39,10 @@
 #                 stay attached to the gun model, and do NOT disappear); hands-ignore-mode: gun | static (gun = they still ride
 #                 the bones that move the gun; static = fixed in the holding pose); hands-flip: true = each hand wears the
 #                 other arm's skin, mirrored (a player's /viewmodel hands flip on|off wins)
+#                 0.47: hands-left-ignore / hands-right-ignore: [...] one hand only; hands-ignore-mode: STATIC_ATTACHED | RECEIVER_LOCKED | STATIC;
+#                 per-hand skin UV: anim: { hands: { left: { flip-horizontal: true, flip-vertical: false, rotate-uv: 90 }, right: {...} } }
+#                 (the same keys as config.yml hands.left/right; also: hands: { ignore-animations: [...], ignore-mode: ..., receiver-bone: ... })
+#                 /firearms gun handflip <gun> <left|right|both> <horizontal|vertical> <true|false> and /firearms gun handignore <gun> add|remove|list ...
 #  FLASH          a cube or group named "flash" / "muzzle_flash" in the .bbmodel IS the muzzle flash: hidden normally,
 #                 shown on the fire frames with its own texture (no generated flash then)
 #  accuracy       hip-fire spread in degrees (0 = laser)

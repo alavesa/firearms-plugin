@@ -48,22 +48,22 @@ class HandFlipAndIgnoreTest {
 
     @Test
     void ignorePolicyMatchesClipNamesCaseInsensitivelyWithWildcards() {
-        var p = new HandAnimationPolicy(List.of("Reload", "inspect*", "*_semi*"), HandAnimationPolicy.Mode.GUN);
+        var p = new HandAnimationPolicy(List.of("Reload", "inspect*", "*_semi*"), HandAnimationPolicy.Mode.STATIC_ATTACHED);
         assertTrue(p.ignores("reload", "reload"));
         assertTrue(p.ignores("inspect", "inspect_2"));
         assertTrue(p.ignores("fire", "shoot_semi_auto"), "matches the bbmodel's own name too");
         assertFalse(p.ignores("fire", "shoot"));
         assertFalse(p.ignores("draw", "draw"));
         assertFalse(p.ignores("static", "static"), "the holding pose is never ignored");
-        assertFalse(new HandAnimationPolicy(List.of("*"), HandAnimationPolicy.Mode.GUN).ignores("static", "idle"));
-        assertTrue(new HandAnimationPolicy(List.of(), HandAnimationPolicy.Mode.GUN).isEmpty());
+        assertFalse(new HandAnimationPolicy(List.of("*"), HandAnimationPolicy.Mode.STATIC_ATTACHED).ignores("static", "idle"));
+        assertTrue(new HandAnimationPolicy(List.of(), HandAnimationPolicy.Mode.STATIC_ATTACHED).isEmpty());
     }
 
     @Test
     void modesParseWithSynonymsAndFallBack() {
-        assertEquals(HandAnimationPolicy.Mode.STATIC, HandAnimationPolicy.Mode.parse("Static", HandAnimationPolicy.Mode.GUN));
-        assertEquals(HandAnimationPolicy.Mode.GUN, HandAnimationPolicy.Mode.parse("attached", HandAnimationPolicy.Mode.STATIC));
-        assertEquals(HandAnimationPolicy.Mode.GUN, HandAnimationPolicy.Mode.parse("nonsense", HandAnimationPolicy.Mode.GUN));
+        assertEquals(HandAnimationPolicy.Mode.STATIC, HandAnimationPolicy.Mode.parse("Static", HandAnimationPolicy.Mode.STATIC_ATTACHED));
+        assertEquals(HandAnimationPolicy.Mode.STATIC_ATTACHED, HandAnimationPolicy.Mode.parse("attached", HandAnimationPolicy.Mode.STATIC));
+        assertEquals(HandAnimationPolicy.Mode.STATIC_ATTACHED, HandAnimationPolicy.Mode.parse("nonsense", HandAnimationPolicy.Mode.STATIC_ATTACHED));
         assertEquals(HandAnimationPolicy.Mode.STATIC, HandAnimationPolicy.Mode.parse(null, HandAnimationPolicy.Mode.STATIC));
     }
 }

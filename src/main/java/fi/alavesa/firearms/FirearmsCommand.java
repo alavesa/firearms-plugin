@@ -21,7 +21,7 @@ public final class FirearmsCommand implements CommandExecutor, TabCompleter {
 
     private final GunAdmin admin;
 
-    public FirearmsCommand(FirearmsPlugin plugin) { this.plugin = plugin; this.admin = new GunAdmin(plugin); }
+    public FirearmsCommand(FirearmsPlugin plugin) { this.plugin = plugin; this.admin = new GunAdmin(plugin, who -> buildPack(who, false)); }
 
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {

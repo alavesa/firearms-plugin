@@ -128,16 +128,46 @@ public final class PackHost implements org.bukkit.event.Listener {
     public File zip() { return new File(plugin.getDataFolder(), "Firearms-pack.zip"); }
     public String sha1() { return sha1; }
 
+    // ------------------------------------------------------------------ 0.47: PackCombiner
+
+    /** Source id / merge priority in PackCombiner (firearms wins clashes: its viewmodel item shader is the authoritative one). */
+    private static final int COMBINER_PRIORITY = 500;
+    private String notifiedSha1 = "";
+    private boolean ownHostDeferred;   // self / upload hosting was left out while PackCombiner delivered: brought up when it stops doing so
+
+    /** Is PackCombiner delivering a good combined pack right now? Asked at every send, so a combiner that failed gives the players back this plugin's own delivery. */
+    private boolean combiner() { return !mode().equals("rpengine") && PackCombinerHook.handlingDelivery(); }
+
+    /** At startup the combiner has not built its first pack yet: its mere presence is enough to leave the extra port / upload for later. */
+    private boolean combinerExpected() { return !mode().equals("rpengine") && PackCombinerHook.present(); }
+
+    /** Offer Firearms-pack.zip to PackCombiner (after every build; a pack that did not change is not announced again). */
+    private void registerWithCombiner() {
+        if (mode().equals("rpengine") || !PackCombinerHook.present() || sha1.isEmpty()) return;
+        PackCombinerHook.register(plugin.getName(), zip().toPath(), COMBINER_PRIORITY);
+        if (!sha1.equals(notifiedSha1)) { notifiedSha1 = sha1; PackCombinerHook.updated(plugin.getName(), true); plugin.getLogger().info("Pack host: Firearms-pack.zip handed to PackCombiner (priority " + COMBINER_PRIORITY + ")."); }
+    }
+
+    /** The combiner stopped delivering: open the port / upload this plugin left out meanwhile. */
+    private void ensureOwnHost() {
+        if (!ownHostDeferred) return;
+        ownHostDeferred = false;
+        plugin.getLogger().warning("Pack host: PackCombiner is not delivering any more - Firearms delivers its own pack again.");
+        if (mode().equals("self")) startServer();
+        else if (mode().equals("upload")) plugin.getServer().getScheduler().runTaskAsynchronously(plugin, this::prepareAsync);
+    }
+
     public void start() {
         if (!enabled()) return;
         plugin.getServer().getPluginManager().registerEvents(this, plugin);
         refreshHash();
         if (!mode().equals("rpengine")) retireRpEngineHandover();
+        registerWithCombiner();
         switch (mode()) {
             case "same-port" -> startSamePort();
             case "rpengine" -> { plugin.getLogger().info("Pack host: RP Engine mode - the Firearms pack is merged into RP Engine's pack (content/firearms) and delivered by RP Engine."); handOver(this::reloadRpEngine); }
-            case "self" -> startServer();
-            case "upload" -> { plugin.getLogger().info("Pack host: " + (configuredMode().equals("auto") ? "auto mode - " : "upload mode - ") + "the pack is uploaded to a public file host after each build and that link is sent to players (no port to open)."); plugin.getServer().getScheduler().runTaskAsynchronously(plugin, this::prepareAsync); }
+            case "self" -> { if (combinerExpected()) { ownHostDeferred = true; plugin.getLogger().info("Pack host: PackCombiner delivers the pack - the extra port " + port() + " stays closed."); } else startServer(); }
+            case "upload" -> { if (combinerExpected()) { ownHostDeferred = true; plugin.getLogger().info("Pack host: PackCombiner delivers the pack - nothing is uploaded."); break; } plugin.getLogger().info("Pack host: " + (configuredMode().equals("auto") ? "auto mode - " : "upload mode - ") + "the pack is uploaded to a public file host after each build and that link is sent to players (no port to open)."); plugin.getServer().getScheduler().runTaskAsynchronously(plugin, this::prepareAsync); }
             case "url" -> plugin.getLogger().info("Pack host: url mode - players get " + plugin.getConfig().getString("pack.host.url", "") + " (re-upload the zip there after each /firearms pack).");
             default -> plugin.getLogger().warning("pack.host.mode must be auto, same-port, rpengine, self, upload or url (is '" + mode() + "') - nothing is sent.");
         }
@@ -202,7 +232,7 @@ public final class PackHost implements org.bukkit.event.Listener {
         }
     }
 
-    public void stop() { if (server != null) { server.stop(0); server = null; } if (samePort != null) { samePort.uninstall(); samePort = null; } }
+    public void stop() { PackCombinerHook.unregister(plugin.getName()); if (server != null) { server.stop(0); server = null; } if (samePort != null) { samePort.uninstall(); samePort = null; } }
 
     public void refreshHash() {
         try {
@@ -215,6 +245,8 @@ public final class PackHost implements org.bukkit.event.Listener {
     /** Off the main thread, after a pack build: refresh the hash and, in upload mode, upload the new zip. */
     public void prepareAsync() {
         refreshHash();
+        registerWithCombiner();
+        if (mode().equals("upload") && (combiner() || (ownHostDeferred && combinerExpected() && plugin.getServer().getCurrentTick() <= 20 * 60))) { ownHostDeferred = true; return; }   // the combined pack is what players get: no upload needed
         if (!mode().equals("upload") || sha1.isEmpty() || sha1.equals(uploadedSha1)) return;
         File f = zip();
         String url = null;
@@ -298,6 +330,8 @@ public final class PackHost implements org.bukkit.event.Listener {
         if (sha1.isEmpty()) refreshHash();
         if (sha1.isEmpty()) return;
         if (mode().equals("rpengine")) return;   // RP Engine sends its merged pack itself
+        if (combiner()) return;                  // 0.47: PackCombiner sends the one combined pack that contains ours
+        if (ownHostDeferred && plugin.getServer().getCurrentTick() > 20 * 60) ensureOwnHost();   // a minute of grace: the combiner builds its first pack 3 s after start
         String url = urlFor(p);
         if (url == null) return;
         try {

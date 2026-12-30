@@ -170,6 +170,7 @@ public final class FirearmsPlugin extends JavaPlugin {
         animator = new ComposableWeaponAnimator(this);
         rig = new DisplayRig(this, registry);
         rig.load();
+        getServer().getPluginManager().registerEvents(new HandsFirstPersonGuard(this), this);   // 0.47: the hands leave with the gun at once (drop, item frame, armor stand, death)
         getServer().getPluginManager().registerEvents(rig.listener(), this);   // 0.38: the rig watchdog (respawn / world change / teleport / mount)
         origins = new WeaponBallisticsOriginSolver(this);
         shields = new Shields(this, registry);

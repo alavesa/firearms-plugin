@@ -888,6 +888,23 @@ public final class Registry {
         return plugin.getConfig().getBoolean("hands.flip", false);
     }
 
+    /**
+     * 0.47: how one hand of this gun reads the skin - config.yml {@code hands.left / hands.right} ({flip-horizontal, flip-vertical,
+     * rotate-uv}), then the gun's own {@code anim: hands: left / right:} on top, key by key.
+     */
+    HandUv handUv(GunType type, boolean left) {
+        String side = left ? "left" : "right";
+        HandUv uv = HandUv.read(plugin.getConfig().getConfigurationSection("hands." + side), HandUv.NONE);
+        var cfg = type.animCfg();
+        if (cfg != null) uv = HandUv.read(cfg.getConfigurationSection("hands." + side), uv);
+        return uv;
+    }
+
+    private String uvStamp(GunType type) {
+        String l = handUv(type, true).key(), r = handUv(type, false).key();
+        return l.isEmpty() && r.isEmpty() ? "" : ":u" + l + "," + r;
+    }
+
     public boolean applySkin(ItemStack gun, GunType type, org.bukkit.entity.Player holder) {
         boolean slim = ArmSkin.slim(holder);
         List<int[]> order = skinClassic.get(type.model());
@@ -896,7 +913,7 @@ public final class Registry {
         if (order != null) {                                     // hands modelled in the .bbmodel
             boolean slimList = slim && skinSlim.get(type.model()) != null && !skinSlim.get(type.model()).isEmpty();
             List<int[]> use = slimList ? skinSlim.get(type.model()) : order;
-            colors = ArmSkin.colorsFor(holder.getUniqueId(), use, slimList, flip);
+            colors = ArmSkin.colorsFor(holder.getUniqueId(), use, slimList, flip, handUv(type, true), handUv(type, false));
         } else return false;
         if (colors == null) return false;
         // 0.37: every skin colour carries the shader's hand marker in its low bits (CoreShaders.markHandColor) - the only
@@ -910,7 +927,7 @@ public final class Registry {
         ItemMeta meta = gun.getItemMeta();
         if (meta == null) return false;
         NamespacedKey skinOf = new NamespacedKey(plugin, "skin_of");
-        String stamp = holder.getUniqueId() + ":" + (slim ? 1 : 0) + ":" + colors.size() + (flip ? ":f" : "") + (plugin.getConfig().getBoolean("pack.viewmodel-shader", true) ? ":m" : "");
+        String stamp = holder.getUniqueId() + ":" + (slim ? 1 : 0) + ":" + colors.size() + (flip ? ":f" : "") + uvStamp(type) + (plugin.getConfig().getBoolean("pack.viewmodel-shader", true) ? ":m" : "");
         if (stamp.equals(meta.getPersistentDataContainer().get(skinOf, PersistentDataType.STRING))) return false;
         var cmd = meta.getCustomModelDataComponent();
         cmd.setColors(colors);

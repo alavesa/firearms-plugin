@@ -183,9 +183,31 @@ hands:
   # disappear). Names are the plugin's clip names (reload, inspect, draw...) or the .bbmodel animation's own name; * = anything.
   # Per gun: anim: { hands-ignore: [reload, "inspect*"], hands-ignore-mode: gun } in guns.yml (added to this list).
   ignore-animations: []
-  # gun    = the hands stay attached to the gun model: they follow every bone that moves the gun but not their own hand bones
-  # static = the hands stay exactly where the holding pose puts them, whatever moves
-  ignore-mode: gun
+  # 0.47: only ONE hand ignores a clip: left-ignore-animations / right-ignore-animations (same name rules; a clip in ignore-animations
+  # applies to both). Per gun: anim: { hands-left-ignore: [...], hands-right-ignore: [...] } or the nested form below.
+  left-ignore-animations: []
+  right-ignore-animations: []
+  # What an ignoring hand does (0.47 names; the 0.46 values gun = STATIC_ATTACHED and static = STATIC still work):
+  #   STATIC_ATTACHED (default) = the hand holds its "static" holding pose and rides every bone that moves the gun (recoil, a turning
+  #                               inspect) but never plays its own keyframes. It never disappears.
+  #   RECEIVER_LOCKED           = the hand is welded to the receiver bone in its holding-pose grip and moves with it as one rigid piece
+  #   STATIC                    = the hand stays exactly at the holding-pose place, whatever moves
+  ignore-mode: STATIC_ATTACHED
+  receiver-bone: ""      # RECEIVER_LOCKED: the bone the hands are welded to; empty = the bone that carries the most gun (largest non-hand cubes)
+  ignore-blend: 0.12     # seconds: the hands ease between the plain holding pose and the ignored pose (slerp / lerp) at the start and end of
+                         # such a clip, so entering or leaving it never snaps. 0 = no easing. Baked into the pack: /firearms pack
+  # 0.47: per-hand skin UV controls, applied to the base arm layer AND the sleeve layer of that hand, at runtime (no pack rebuild).
+  # rotate-uv turns each arm face inside its own rectangle (0/90/180/270 clockwise); the 4x12 side faces and slim hands can only turn
+  # by 180, the square 4x4 shoulder/hand faces by any quarter turn. Per gun: anim: { hands: { left: { flip-horizontal: true } } } in
+  # guns.yml (wins key by key), or /firearms gun handflip <gun> <left|right|both> <horizontal|vertical> <true|false>.
+  left:
+    flip-horizontal: false
+    flip-vertical: false
+    rotate-uv: 0
+  right:
+    flip-horizontal: false
+    flip-vertical: false
+    rotate-uv: 0
   empty-bone-arm: off    # TaCZ exports keep EMPTY lefthand/righthand bones (the mod drew the player's arms there). "shoulder"
                          # models a 4x12x4 skin arm hanging down the bone's local -Y from its origin, "hand" one running up +Y
                          # from it; off = nothing (the gun shows no hands). Unverified against TaCZ's own convention: try

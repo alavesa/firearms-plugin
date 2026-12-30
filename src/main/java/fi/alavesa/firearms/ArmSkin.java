@@ -111,12 +111,20 @@ public final class ArmSkin {
      * the skin lays the two arms out (right arm front = the mirror image of the left arm front): a skin with a logo or a scar
      * on one arm shows it on the opposite hand. {@code slim} = the order list holds slim (3 px) arm pixels.
      */
-    public static List<Color> colorsFor(UUID id, List<int[]> order, boolean slim, boolean flip) {
+    public static List<Color> colorsFor(UUID id, List<int[]> order, boolean slim, boolean flip) { return colorsFor(id, order, slim, flip, HandUv.NONE, HandUv.NONE); }
+
+    /**
+     * 0.47: as above, plus each hand's own UV controls ({@link HandUv}: flip horizontal / vertical, rotate 0/90/180/270). They turn
+     * the face the hand's quad sits on (base layer and sleeve layer alike) BEFORE the optional arm swap {@code flip}.
+     */
+    static List<Color> colorsFor(UUID id, List<int[]> order, boolean slim, boolean flip, HandUv left, HandUv right) {
         int[] px = cache.get(id);
         if (px == null) return null;
         List<Color> out = new ArrayList<>();
+        boolean uvOn = !left.isNone() || !right.isNone();
         for (int[] uv : order) {
-            int[] src = flip ? flipUv(uv[0], uv[1], slim) : uv;
+            int[] turned = uvOn ? orient(uv[0], uv[1], slim, left, right) : uv;
+            int[] src = flip ? flipUv(turned[0], turned[1], slim) : turned;
             int u = Math.max(0, Math.min(63, src[0])), v = Math.max(0, Math.min(63, src[1]));
             int argb = px[v * 64 + u];
             if (((argb >>> 24) & 255) < 16) {
@@ -127,6 +135,18 @@ public final class ArmSkin {
             out.add(((argb >>> 24) & 255) < 16 ? Color.fromRGB(0xC58C5E) : Color.fromRGB((argb >> 16) & 255, (argb >> 8) & 255, argb & 255));
         }
         return out;
+    }
+
+    /** The pixel a quad on (u, v) really reads once its hand's {@link HandUv} has turned the arm face; unchanged outside every arm region. */
+    static int[] orient(int u, int v, boolean slim, HandUv left, HandUv right) {
+        for (BBModelHandSkinCompiler.Side side : BBModelHandSkinCompiler.Side.values()) {
+            HandUv uv = side == BBModelHandSkinCompiler.Side.LEFT ? left : right;
+            for (boolean sleeve : new boolean[]{false, true}) for (BBModelHandSkinCompiler.ArmFace face : BBModelHandSkinCompiler.ArmFace.values()) {
+                int[] r = BBModelHandSkinCompiler.uv(side, slim, sleeve, face);
+                if (u >= r[0] && u < r[2] && v >= r[1] && v < r[3]) return uv.apply(u, v, r);
+            }
+        }
+        return new int[]{u, v};
     }
 
     /**

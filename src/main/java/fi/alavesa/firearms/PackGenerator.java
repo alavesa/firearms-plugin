@@ -1651,7 +1651,7 @@ public final class PackGenerator {
         List<Clip> clipList = new ArrayList<>();
         for (var pe : picked) clipList.add(pe.getValue());
         CompositeModel comp = new CompositeModel(name, mpath, restCubes, cubesC, cubesS, bones, textures, display, texIndex, texRes, flashAt, handsOn, slimOn, hideGroups, base, clipList, false);
-        configureHandIgnore(name, comp, picked, handWords, handsOn);
+        configureHandIgnore(name, comp, picked, handWords, handsOn, cubes);
         if (casingCubes > 0) casingModel(name, mpath, cubes, bones, textures, texIndex, texRes, base);
         // display mode: the first-person gun is a rig of client-side item_display entities (one per part, interpolated by
         // the client); the pack then holds only the part geometry, no frames at all. Config anim.mode: display, or per gun.
@@ -1989,26 +1989,48 @@ public final class PackGenerator {
     }
 
     /**
-     * 0.46: the animations the hands of this gun ignore - config.yml hands.ignore-animations / hands.ignore-mode, extended by the
-     * gun's own {@code anim: hands-ignore: [...]} / {@code hands-ignore-mode:} in guns.yml. The clips found are marked on the
-     * model; the frames of those clips are then baked with the hands in their holding pose (see HandAnimationPolicy).
+     * 0.46/0.47: the animations the hands of this gun ignore - config.yml {@code hands.ignore-animations} (+ {@code left-ignore-animations},
+     * {@code right-ignore-animations}) and {@code hands.ignore-mode}, extended by the gun's own {@code anim:} keys in guns.yml
+     * ({@code hands-ignore}, {@code hands-left-ignore}, {@code hands-right-ignore}, {@code hands-ignore-mode}, or the same names as the
+     * global ones under {@code anim: hands:}). The clips found are marked on the model; the frames of those clips are then baked with
+     * the hands in their holding pose (see {@link HandAnimationPolicy}, {@link HandPoseMath}).
      */
-    private void configureHandIgnore(String name, CompositeModel comp, List<Map.Entry<String, Clip>> picked, List<String> handWords, boolean handsOn) {
+    private void configureHandIgnore(String name, CompositeModel comp, List<Map.Entry<String, Clip>> picked, List<String> handWords, boolean handsOn, Map<String, Cube> allCubes) {
         comp.handWords = handWords;
-        List<String> globs = new ArrayList<>(plugin.getConfig().getStringList("hands.ignore-animations"));
-        HandAnimationPolicy.Mode mode = HandAnimationPolicy.Mode.parse(plugin.getConfig().getString("hands.ignore-mode", "gun"), HandAnimationPolicy.Mode.GUN);
-        var cfg = currentGun == null ? null : currentGun.animCfg();
-        if (cfg != null) {
-            globs.addAll(cfg.getStringList("hands-ignore"));
-            mode = HandAnimationPolicy.Mode.parse(cfg.getString("hands-ignore-mode", null), mode);
+        var gun = currentGun == null ? null : currentGun.animCfg();
+        var gunHands = gun == null ? null : gun.getConfigurationSection("hands");
+        List<String> both = new ArrayList<>(plugin.getConfig().getStringList("hands.ignore-animations")), left = new ArrayList<>(plugin.getConfig().getStringList("hands.left-ignore-animations")), right = new ArrayList<>(plugin.getConfig().getStringList("hands.right-ignore-animations"));
+        HandAnimationPolicy.Mode mode = HandAnimationPolicy.Mode.parse(plugin.getConfig().getString("hands.ignore-mode", "STATIC_ATTACHED"), HandAnimationPolicy.Mode.STATIC_ATTACHED);
+        String receiver = plugin.getConfig().getString("hands.receiver-bone", "");
+        double blend = plugin.getConfig().getDouble("hands.ignore-blend", 0.12);
+        if (gun != null) {
+            both.addAll(gun.getStringList("hands-ignore")); left.addAll(gun.getStringList("hands-left-ignore")); right.addAll(gun.getStringList("hands-right-ignore"));
+            mode = HandAnimationPolicy.Mode.parse(gun.getString("hands-ignore-mode", null), mode);
         }
-        HandAnimationPolicy policy = new HandAnimationPolicy(globs, mode);
+        if (gunHands != null) {
+            both.addAll(gunHands.getStringList("ignore-animations")); left.addAll(gunHands.getStringList("left-ignore-animations")); right.addAll(gunHands.getStringList("right-ignore-animations"));
+            mode = HandAnimationPolicy.Mode.parse(gunHands.getString("ignore-mode", null), mode);
+            receiver = gunHands.getString("receiver-bone", receiver);
+            blend = gunHands.getDouble("ignore-blend", blend);
+        }
+        HandAnimationPolicy policy = new HandAnimationPolicy(both, left, right, mode);
         if (policy.isEmpty()) return;
         if (!handsOn) { report.add(name + ": hands-ignore is set but this model has no hands (no hand bone / skin cubes) - nothing to do"); return; }
         comp.handsIgnoreMode = policy.mode;
+        comp.handBlend = Math.max(0, blend);
+        comp.receiverBone = comp.pickReceiver(receiver, allCubes);
         List<String> hit = new ArrayList<>();
-        for (var pe : picked) if (policy.ignores(pe.getKey(), pe.getValue().name)) { comp.handsIgnore.add(pe.getValue()); hit.add(pe.getKey()); }
-        report.add(name + ": hands ignore " + (hit.isEmpty() ? "(no baked animation matches " + globs + ")" : hit) + " - " + (policy.mode == HandAnimationPolicy.Mode.GUN ? "they keep the holding pose but stay attached to the gun model" : "they stay fixed in the holding pose"));
+        for (var pe : picked) {
+            int sides = policy.sides(pe.getKey(), pe.getValue().name);
+            if (sides == 0) continue;
+            comp.handsIgnore.put(pe.getValue(), sides);
+            hit.add(pe.getKey() + (sides == HandAnimationPolicy.LEFT ? " (left hand)" : sides == HandAnimationPolicy.RIGHT ? " (right hand)" : ""));
+        }
+        report.add(name + ": hands ignore " + (hit.isEmpty() ? "(no baked animation matches " + both + left + right + ")" : hit) + " - " + switch (policy.mode) {
+            case STATIC_ATTACHED -> "they keep the holding pose and ride the bones that move the gun";
+            case RECEIVER_LOCKED -> "they are welded to the receiver (" + (comp.receiverBone == null ? "no receiver bone found - behaving as STATIC_ATTACHED" : comp.receiverBone.name) + ") in their holding-pose grip";
+            case STATIC -> "they stay fixed in the holding pose";
+        } + (comp.handBlend > 0 && policy.mode != HandAnimationPolicy.Mode.STATIC ? ", eased in and out over " + comp.handBlend + " s" : ""));
     }
 
     /** One hand cube -> one thin quad per skin pixel of every face that uses the skin texture (faces with other
@@ -2279,8 +2301,12 @@ public final class PackGenerator {
         int boneParts, displayParts, hiddenByGroup, alwaysHidden, folded, casingLeftOut;
         final List<String> groupNames = new ArrayList<>();
         /** 0.46: clips during which the hand parts ignore the clip (HandAnimationPolicy), and the hand-bone words that decide which bones are hand bones */
-        final java.util.Set<Clip> handsIgnore = new java.util.HashSet<>();
-        HandAnimationPolicy.Mode handsIgnoreMode = HandAnimationPolicy.Mode.GUN;
+        final Map<Clip, Integer> handsIgnore = new HashMap<>();   // clip -> HandAnimationPolicy.LEFT | RIGHT bits
+        HandAnimationPolicy.Mode handsIgnoreMode = HandAnimationPolicy.Mode.STATIC_ATTACHED;
+        double handBlend = 0.12;      // seconds eased at both ends of an ignored clip
+        Bone receiverBone;            // RECEIVER_LOCKED: the gun body the hands are welded to
+        private final Map<Bone, double[][]> staticWorldCache = new HashMap<>();
+        private final Map<Bone, Integer> handSideMemo = new HashMap<>();
         List<String> handWords = List.of("hand", "arm");
         private final Map<Bone, Boolean> handBoneMemo = new HashMap<>();
         final java.util.Set<String> animated = new java.util.HashSet<>();   // bones some clip moves: the only ones that need a part of their own
@@ -2661,22 +2687,53 @@ public final class PackGenerator {
             return r;
         }
 
-        /** 0.46: a hand part's world matrix while a clip the hands ignore plays: hand bones keep their holding pose; in GUN mode
-         *  every other bone still follows the clip (the hand stays attached to the gun model), in STATIC mode nothing does. */
-        private double[][] handWorld(Bone b, Clip clip, double t, Map<Bone, double[][]> cache) {
-            if (b == root || b == null) return identity();
-            double[][] w = cache.get(b);
-            if (w != null) return w;
-            boolean still = handsIgnoreMode == HandAnimationPolicy.Mode.STATIC || underHand(b);
-            double[][] local = still ? local(b, null, 0) : local(b, clip, t);
-            w = b.parent == null ? local : mul(handWorld(b.parent, clip, t, cache), local);
-            cache.put(b, w);
-            return w;
+        /** The skeleton the hand maths runs on, at one instant of one clip. */
+        private HandPoseMath.Skeleton<Bone> skeleton(Clip clip, double t) {
+            return new HandPoseMath.Skeleton<>() {
+                @Override public Bone parent(Bone b) { return b.parent == null || b.parent == root ? null : b.parent; }
+                @Override public double[][] local(Bone b, boolean animated) { return animated ? CompositeModel.this.local(b, clip, t) : CompositeModel.this.local(b, null, 0); }
+                @Override public boolean underHand(Bone b) { return CompositeModel.this.underHand(b); }
+            };
         }
 
-        /** The matrix source for one part: a hand part under an ignored clip uses {@link #handWorld}. */
+        /** LEFT / RIGHT bit of the hand a part belongs to, from the names of its owner bone and the bones above it (RIGHT when nothing says left). */
+        private int sideBit(Bone b) {
+            Integer m = handSideMemo.get(b);
+            if (m != null) return m;
+            List<String> chain = new ArrayList<>();
+            for (Bone w = b; w != null && w != root; w = w.parent) chain.add(w.name);
+            int bit = BBModelHandSkinCompiler.sideOf(chain) == BBModelHandSkinCompiler.Side.LEFT ? HandAnimationPolicy.LEFT : HandAnimationPolicy.RIGHT;
+            handSideMemo.put(b, bit);
+            return bit;
+        }
+
+        /** RECEIVER_LOCKED welds the hands to this bone: {@code hands.receiver-bone} by name, else the bone that carries the most gun (non-hand cube volume). */
+        Bone pickReceiver(String wanted, Map<String, Cube> allCubes) {
+            if (wanted != null && !wanted.isBlank()) for (Bone b : bones.values()) if (b.name.equalsIgnoreCase(wanted.trim())) return b;
+            Map<Bone, Double> volume = new HashMap<>();
+            for (Cube c : allCubes.values()) {
+                if (c.bone == null || c.flash || c.beam || c.lens || c.casing || c.tint >= 0 || c.fpOnly || underHand(c.bone)) continue;
+                double v = Math.abs((c.to[0] - c.from[0]) * (c.to[1] - c.from[1]) * (c.to[2] - c.from[2]));
+                volume.merge(c.bone, v, Double::sum);
+            }
+            Bone best = null;
+            for (var e : volume.entrySet()) if (best == null || e.getValue() > volume.get(best)) best = e.getKey();
+            return best;
+        }
+
+        /**
+         * The matrix source for one part. A hand part under a clip its hand ignores gets the ignored-hand pose ({@link HandPoseMath}),
+         * eased from / to the plain holding pose over {@link #handBlend} seconds at both ends of the clip so nothing snaps.
+         */
         private double[][] partWorld(Part part, Clip clip, double t, Map<Bone, double[][]> cache, Map<Bone, double[][]> handCache) {
-            if (clip != null && (part.variant == 1 || part.variant == 2) && handsIgnore.contains(clip)) return handWorld(part.bone, clip, t, handCache);
+            Integer mask = clip == null || (part.variant != 1 && part.variant != 2) ? null : handsIgnore.get(clip);
+            if (mask != null && (mask & sideBit(part.bone)) != 0) {
+                HandPoseMath.Skeleton<Bone> sk = skeleton(clip, t);
+                Bone bone = part.bone == root ? null : part.bone;
+                double[][] ignored = HandPoseMath.ignoredWorld(sk, handsIgnoreMode, bone, receiverBone, cache, staticWorldCache, handCache);
+                double w = handsIgnoreMode == HandAnimationPolicy.Mode.STATIC ? 1 : HandPoseMath.edgeWeight(t, clip.length, handBlend);
+                return w >= 1 ? ignored : HandPoseMath.blend(HandPoseMath.world(sk, bone, false, staticWorldCache), ignored, w);
+            }
             return world(part.bone, clip, t, cache);
         }
 

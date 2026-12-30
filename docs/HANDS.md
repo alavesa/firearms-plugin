@@ -96,3 +96,42 @@ matches anything. While such a clip plays the hands do **not** disappear: they k
 - `static`: the hands stay exactly where the holding pose puts them, whatever moves.
 The holding pose (`static`) is never ignored. Baked into the pack: run `/firearms pack`; the report lists the clips that
 matched (`<gun>: hands ignore [reload] - ...`).
+
+## 7. Per-hand UV, ignore modes, first person only, PackCombiner (0.47)
+
+**Per-hand skin UV (runtime, no pack rebuild).**
+```yaml
+hands:                      # config.yml; the same keys per gun under  anim: hands:  in guns.yml (they win key by key)
+  left:  { flip-horizontal: false, flip-vertical: false, rotate-uv: 0 }
+  right: { flip-horizontal: false, flip-vertical: false, rotate-uv: 0 }
+```
+Every arm face of the 64x64 skin - base layer and sleeve layer - is flipped / turned inside its own rectangle before the colour is
+read, for the hand it belongs to. `rotate-uv` is clockwise 0/90/180/270; the 4x12 side faces and 3 px slim hands only turn by 180
+(a 90/270 setting leaves them as they are), the 4x4 shoulder and hand faces turn fully. It runs before the 0.46 arm swap
+(`hands.flip`, `/viewmodel hands flip`). `/firearms gun handflip <gun> <left|right|both> <horizontal|vertical> <true|false>` writes
+the gun's file and applies at once to everybody holding it (the colours are read at runtime, so no pack rebuild is needed).
+
+**Ignore lists and modes (baked into the pack: `/firearms pack`).**
+`hands.ignore-animations` (both hands), `hands.left-ignore-animations`, `hands.right-ignore-animations`; per gun `anim: hands-ignore`,
+`hands-left-ignore`, `hands-right-ignore` (added to the global lists) or the same names under `anim: hands:`.
+`/firearms gun handignore <gun> add|remove|list [animation] [left|right|both]` edits them and rebuilds the pack.
+`hands.ignore-mode` / per gun `hands-ignore-mode`:
+- `STATIC_ATTACHED` (default; 0.46 `gun`): the hand's own bones hold the `static` holding pose, every other bone follows the clip.
+- `RECEIVER_LOCKED`: hand = `W_receiver(clip,t) * inverse(W_receiver(static)) * W_hand(static)` - welded to the receiver bone
+  (`hands.receiver-bone`, else the bone carrying the most non-hand cube volume) in its holding-pose grip.
+- `STATIC` (0.46 `static`): fixed at the holding-pose place.
+The hands never disappear: the baked matrices keep scale 1 (unit-tested on a toy gun). The start and end of an ignored clip are eased
+between the plain holding pose and the ignored pose (rotation slerp, position and scale lerp, `hands.ignore-blend` seconds, default 0.12;
+baked into the frames, nothing runs at play time). A hand's side comes from the names of its bone and the bones above it
+(`left_hand`, `r_arm`, ...); a part that holds both hands (they share one animated bone) cannot be split.
+
+**First person only.** The hand parts of the rig are client-side display packets sent to the holder alone - not world entities, so they
+are never persistent and never visible to anyone else or in an item frame. Dropped / framed / inventory / armor-stand / third-person
+items use the rest model, which has no hand pieces (aliases `l_hand r_hand left_arm right_arm ...` included, `hands.hide-outside-first-person`).
+0.47 also takes the rig down immediately when the gun is dropped, put into an item frame or onto an armor stand, or its holder dies.
+
+**PackCombiner.** With PackCombiner installed Firearms registers `Firearms-pack.zip` as source `Firearms` (priority 500) after every pack
+build, no longer pushes its own pack, and (modes `self` / `upload`) neither opens its extra port nor uploads while PackCombiner delivers.
+Asked at every send: if PackCombiner stops delivering (a failed build) Firearms delivers its own pack again.
+
+Migration from 0.46: nothing to change. `ignore-mode: gun | static` still work (= `STATIC_ATTACHED` | `STATIC`).

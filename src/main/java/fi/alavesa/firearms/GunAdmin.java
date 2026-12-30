@@ -31,7 +31,8 @@ final class GunAdmin {
     record Line(Level level, String text) { }
 
     private final FirearmsPlugin plugin;
-    GunAdmin(FirearmsPlugin plugin) { this.plugin = plugin; }
+    private final java.util.function.Consumer<CommandSender> rebuildPack;   // /firearms pack for this sender (the changes that are baked into the pack)
+    GunAdmin(FirearmsPlugin plugin, java.util.function.Consumer<CommandSender> rebuildPack) { this.plugin = plugin; this.rebuildPack = rebuildPack; }
 
     // ------------------------------------------------------------------ what the pack generator will match with
 
@@ -112,9 +113,67 @@ final class GunAdmin {
             }
             case "scan" -> scan(s);
             case "validate", "check" -> validate(s, a.length < 3 ? "all" : a[2]);
-            default -> say(s, "/firearms gun create <id> <file.bbmodel> | scan | validate [id|all]", NamedTextColor.YELLOW);
+            case "handflip" -> handFlip(s, a);
+            case "handignore" -> handIgnore(s, a);
+            default -> say(s, "/firearms gun create <id> <file.bbmodel> | scan | validate [id|all] | handflip <gun> <left|right|both> <horizontal|vertical> <true|false> | handignore <gun> <add|remove|list> [animation] [left|right|both]", NamedTextColor.YELLOW);
         }
         return true;
+    }
+
+    // ------------------------------------------------------------------ 0.47: hand skin flip + ignored hand animations
+
+    private static final java.util.regex.Pattern ANIM_NAME = java.util.regex.Pattern.compile("[A-Za-z0-9_*.\\- ]{1,64}");
+
+    /** /fa gun handflip <gun> <left|right|both> <horizontal|vertical> <true|false>: writes anim.hands.<side>.flip-* into the gun's file; applied to every holder at once (no pack rebuild: the skin colours are read at runtime). */
+    private void handFlip(CommandSender s, String[] a) {
+        String usage = "/firearms gun handflip <gun> <left|right|both> <horizontal|vertical> <true|false>";
+        if (a.length < 6) { say(s, usage, NamedTextColor.YELLOW); return; }
+        GunType g = plugin.registry.gun(a[2]);
+        if (g == null) { say(s, "Unknown gun: " + a[2], NamedTextColor.RED); return; }
+        String side = a[3].toLowerCase(Locale.ROOT), axis = a[4].toLowerCase(Locale.ROOT), val = a[5].toLowerCase(Locale.ROOT);
+        if (!List.of("left", "right", "both").contains(side) || !List.of("horizontal", "vertical").contains(axis) || !List.of("true", "false", "on", "off").contains(val)) { say(s, usage, NamedTextColor.YELLOW); return; }
+        boolean on = val.equals("true") || val.equals("on");
+        try {
+            GunFiles.Place at = GunFiles.place(plugin.getDataFolder(), g.id());
+            if (at == null) { say(s, "No file defines gun " + g.id() + ".", NamedTextColor.RED); return; }
+            for (String sd : side.equals("both") ? new String[]{"left", "right"} : new String[]{side}) at.set("anim.hands." + sd + ".flip-" + axis, on);
+            at.save();
+            plugin.registry.load();
+            for (org.bukkit.entity.Player p : plugin.getServer().getOnlinePlayers()) plugin.refreshHandSkins(p);
+            say(s, g.id() + ": " + side + " hand flip-" + axis + " = " + on + "  -> saved to " + at.label() + " and applied to every holder now (skin colours are read at runtime, no pack rebuild needed)", NamedTextColor.GREEN);
+        } catch (IOException ex) { say(s, "Could not write the gun file: " + ex.getMessage(), NamedTextColor.RED); }
+    }
+
+    /** /fa gun handignore <gun> <add|remove|list> [animation] [left|right|both]: edits the gun's hand-ignore lists, then rebuilds the pack (the hand poses are baked into it). */
+    private void handIgnore(CommandSender s, String[] a) {
+        String usage = "/firearms gun handignore <gun> <add|remove|list> [animation] [left|right|both]";
+        if (a.length < 4) { say(s, usage, NamedTextColor.YELLOW); return; }
+        GunType g = plugin.registry.gun(a[2]);
+        if (g == null) { say(s, "Unknown gun: " + a[2], NamedTextColor.RED); return; }
+        String op = a[3].toLowerCase(Locale.ROOT);
+        try {
+            GunFiles.Place at = GunFiles.place(plugin.getDataFolder(), g.id());
+            if (at == null) { say(s, "No file defines gun " + g.id() + ".", NamedTextColor.RED); return; }
+            if (op.equals("list")) {
+                say(s, g.id() + " hand-ignore: both " + at.yaml().getStringList(at.base() + "anim.hands-ignore") + ", left " + at.yaml().getStringList(at.base() + "anim.hands-left-ignore") + ", right " + at.yaml().getStringList(at.base() + "anim.hands-right-ignore")
+                    + "; mode " + at.yaml().getString(at.base() + "anim.hands-ignore-mode", "(config.yml hands.ignore-mode: " + plugin.getConfig().getString("hands.ignore-mode", "STATIC_ATTACHED") + ")"), NamedTextColor.GOLD);
+                say(s, "Server-wide (config.yml hands.ignore-animations): " + plugin.getConfig().getStringList("hands.ignore-animations") + " left " + plugin.getConfig().getStringList("hands.left-ignore-animations") + " right " + plugin.getConfig().getStringList("hands.right-ignore-animations"), NamedTextColor.GRAY);
+                return;
+            }
+            if ((!op.equals("add") && !op.equals("remove")) || a.length < 5) { say(s, usage, NamedTextColor.YELLOW); return; }
+            String anim = a[4];
+            String side = a.length > 5 ? a[5].toLowerCase(Locale.ROOT) : "both";
+            if (!ANIM_NAME.matcher(anim).matches() || !List.of("left", "right", "both").contains(side)) { say(s, usage, NamedTextColor.YELLOW); return; }
+            String key = at.base() + "anim." + (side.equals("both") ? "hands-ignore" : "hands-" + side + "-ignore");
+            List<String> list = new ArrayList<>(at.yaml().getStringList(key));
+            if (op.equals("add")) { if (list.stream().noneMatch(x -> x.equalsIgnoreCase(anim))) list.add(anim); }
+            else if (!list.removeIf(x -> x.equalsIgnoreCase(anim))) { say(s, anim + " is not in " + g.id() + "'s " + side + " list.", NamedTextColor.YELLOW); return; }
+            at.yaml().set(key, list.isEmpty() ? null : list);
+            at.save();
+            plugin.registry.load();
+            say(s, g.id() + ": hands (" + side + ") " + (op.equals("add") ? "now ignore " : "no longer ignore ") + anim + "  -> saved to " + at.label() + ". The hand poses are baked into the pack: rebuilding it now...", NamedTextColor.GREEN);
+            rebuildPack.accept(s);
+        } catch (IOException ex) { say(s, "Could not write the gun file: " + ex.getMessage(), NamedTextColor.RED); }
     }
 
     private void hint(CommandSender s) {
@@ -285,12 +344,32 @@ final class GunAdmin {
 
     List<String> tab(String[] a) {
         java.util.stream.Stream<String> o = java.util.stream.Stream.empty();
-        if (a.length == 2) o = java.util.stream.Stream.of("create", "scan", "validate");
+        if (a.length == 2) o = java.util.stream.Stream.of("create", "scan", "validate", "handflip", "handignore");
+        else if ((a[1].equalsIgnoreCase("handflip") || a[1].equalsIgnoreCase("handignore")) && a.length == 3) o = plugin.registry.gunIds().stream();
+        else if (a[1].equalsIgnoreCase("handflip") && a.length == 4) o = java.util.stream.Stream.of("left", "right", "both");
+        else if (a[1].equalsIgnoreCase("handflip") && a.length == 5) o = java.util.stream.Stream.of("horizontal", "vertical");
+        else if (a[1].equalsIgnoreCase("handflip") && a.length == 6) o = java.util.stream.Stream.of("true", "false");
+        else if (a[1].equalsIgnoreCase("handignore") && a.length == 4) o = java.util.stream.Stream.of("add", "remove", "list");
+        else if (a[1].equalsIgnoreCase("handignore") && a.length == 5 && !a[3].equalsIgnoreCase("list")) o = ignoreCandidates(a[2], a[3]);
+        else if (a[1].equalsIgnoreCase("handignore") && a.length == 6) o = java.util.stream.Stream.of("left", "right", "both");
         else if (a[1].equalsIgnoreCase("validate") && a.length == 3) o = java.util.stream.Stream.concat(java.util.stream.Stream.of("all"), plugin.registry.gunIds().stream());
         else if (a[1].equalsIgnoreCase("create") && a.length == 3) o = unused().keySet().stream().map(GunAdmin::idFor);
         else if (a[1].equalsIgnoreCase("create") && a.length == 4) o = unused().keySet().stream();
         String p = a[a.length - 1].toLowerCase(Locale.ROOT);
         return o.filter(x -> x.toLowerCase(Locale.ROOT).startsWith(p)).toList();
+    }
+
+    /** add: the clip names of the gun's model; remove: what the lists hold now. */
+    private java.util.stream.Stream<String> ignoreCandidates(String gun, String op) {
+        try {
+            GunFiles.Place at = GunFiles.place(plugin.getDataFolder(), gun);
+            if (op.equalsIgnoreCase("remove") && at != null) {
+                List<String> all = new ArrayList<>();
+                for (String k : new String[]{"hands-ignore", "hands-left-ignore", "hands-right-ignore"}) all.addAll(at.yaml().getStringList(at.base() + "anim." + k));
+                return all.stream();
+            }
+        } catch (IOException ignored) { }
+        return java.util.stream.Stream.of("reload", "inspect", "draw", "fire", "equip");
     }
 
     // ------------------------------------------------------------------ /fa doctor
