@@ -182,6 +182,7 @@ public final class FireController implements Listener {
         ballistics.shotContext(registry.shotAmmo(gun, item), lo.velocity());
         try { for (int i = 0; i < gun.pellets(); i++) ballistics.fire(p, gun, spread(p, gun, lo), lo.damage(), lo.flash()); }
         finally { ballistics.shotContext(null, 1.0); }
+        if (lo.flash() && plugin.muzzleFx() != null) plugin.muzzleFx().pulse(p, isAiming(p));   // 0.47.1: the flash on the shooter's screen (a suppressed shot shows none)
         if (registry.casingModel(gun) != null) casings.eject(p, gun, aim);
         recoil(p, gun, lo);
         knockback(p, gun, aim);

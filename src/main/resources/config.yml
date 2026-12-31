@@ -324,6 +324,15 @@ flash:
   level: 15
   ticks: 2
   range: 32
+  # 0.47.1: the flash on the SHOOTER'S SCREEN - a warm bloom as a 26.3 post effect (firearms:muzzle_1..4), one pulse per shot that
+  # shows a flash (a suppressed shot shows none), fading over `ticks` ticks; the next shot of full-auto fire restarts it. It has its
+  # own post-effect ids, so it stacks with the sights shader, the flashlight look and the flashbang instead of replacing them.
+  # Run /firearms pack after changing strength (it is baked into the effects).
+  screen:
+    enabled: true
+    ticks: 3             # 1 - 6: how long a pulse takes to fade (1-3 ticks = 50-150 ms is a crisp flash)
+    strength: 0.8        # 0 - 1.5: how bright (baked into the pack)
+    ads-factor: 0.6      # 0 - 1: the share of the peak when aiming down the sights (the scope is already busy)
 
 # ---- Shadertoy screen shaders (0.42) ----
 # Drop Shadertoy "Image" shaders (void mainImage(out vec4 fragColor, in vec2 fragCoord)) as .glsl / .fsh into
@@ -401,6 +410,12 @@ acoustics:
 # full bright while on and its `lens` parts light up (bone / cube names). The holder's own view gets a post effect that
 # darkens the edges a little and warms the centre (post-effect / post.*).
 flashlight:
+  # 0.47.1: with the Lights plugin installed the beam (the standalone flashlight and a gun's SIDE rail light alike) is Lights'
+  # own wall-clamped volumetric beam through its LightsService, and this plugin's client-side light cells below are only the
+  # fallback for when Lights is absent. false = always use the cells.
+  use-lights-service: true
+  color: "#FFF2D8"         # the beam colour handed to Lights (a light: color: "#RRGGBB" in guns.yml / attachments.yml wins)
+  volumetric: 0.5          # 0 - 1: how much haze Lights draws in the beam (a light: volumetric: wins)
   level: 15
   range: 24
   smoothing-ticks: 3       # how far the beam lags the camera (0 = none, 6 = lazy)

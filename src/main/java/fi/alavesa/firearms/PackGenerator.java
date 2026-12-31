@@ -238,6 +238,8 @@ public final class PackGenerator {
         for (var fx : FlashPostFx.files().entrySet()) putBytes(fx.getKey(), fx.getValue());   // the flashbang's post effects
         for (var fx : FlashlightPostFx.files(plugin.getConfig().getDouble("flashlight.post.dark", 0.35), plugin.getConfig().getDouble("flashlight.post.warm", 1.0),
             plugin.getConfig().getDouble("flashlight.post.radius", 0.45), plugin.getConfig().getDouble("flashlight.post.soft", 0.55), plugin.getConfig().getDouble("flashlight.post.cone", 0.6)).entrySet()) putBytes(fx.getKey(), fx.getValue());   // 0.38: the flashlight's
+        for (var fx : MuzzleFlashPostFx.files(plugin.getConfig().getDouble("flash.screen.strength", 0.8)).entrySet()) putBytes(fx.getKey(), fx.getValue());   // 0.47.1: the shooter's muzzle flash on screen
+        report.add("muzzle flash screen effect: post effects " + NS + ":muzzle_1.." + MuzzleFlashPostFx.LEVELS + " (post shader, no core shader)");
         report.add("flashbang: post effects " + NS + ":flash_1.." + FlashPostFx.LEVELS + " (post shader, no core shader)");
         // 0.42: the Shadertoy import: plugins/Firearms/shaders/**.glsl -> post shaders + one post effect per intensity level
         if (plugin.getConfig().getBoolean("shaders.enabled", true)) {

@@ -32,6 +32,7 @@ public final class FirearmsPlugin extends JavaPlugin {
     ComposableWeaponAnimator animator;
     PixelBloodManager blood;
     PostEffectTriggerController shaderTriggers;
+    MuzzleFlashFx muzzleFx;
     WeaponBallisticsOriginSolver origins;
     Viewmodels viewmodels;
     Flash flash;
@@ -57,6 +58,8 @@ public final class FirearmsPlugin extends JavaPlugin {
     public void refreshHandSkins(org.bukkit.entity.Player p) { if (controller != null) controller.refreshArms(p); }
     /** 0.42: per-weapon ADS / flashlight screen shaders (imported Shadertoy files). */
     public PostEffectTriggerController shaderTriggers() { return shaderTriggers; }
+    /** 0.47.1: the shooter's screen flash (a post effect per shot). */
+    public MuzzleFlashFx muzzleFx() { return muzzleFx; }
 
     /**
      * 0.42: (re)read plugins/Firearms/shaders/ - translate every Shadertoy file and hand the library to the trigger controller.
@@ -186,6 +189,11 @@ public final class FirearmsPlugin extends JavaPlugin {
         var shaderLib = rescanShaders(false);
         if (!shaderLib.byId.isEmpty()) getLogger().info("Shadertoy shaders: " + shaderLib.byId.size() + " in plugins/Firearms/shaders/ (" + shaderLib.byId.keySet() + ") - run /firearms pack to put them in the pack.");
         every("shader triggers", 1L, 1L, shaderTriggers::tick);
+        getServer().getScheduler().runTask(this, () -> getLogger().info("Flashlight beams: " + (getConfig().getBoolean("flashlight.use-lights-service", true) && LightsBridge.active()
+            ? "the Lights plugin's volumetric beam (LightsService found)" : "client-side light cells (no Lights plugin, or flashlight.use-lights-service: false)")));
+        muzzleFx = new MuzzleFlashFx(this);
+        getServer().getPluginManager().registerEvents(muzzleFx, this);
+        every("muzzle flash screen fx", 1L, 1L, muzzleFx::tick);
         flashlights = new Flashlights(this, registry);
         every("flashlights", 1L, 1L, flashlights::tick);
         blood = new PixelBloodManager(this);
@@ -264,6 +272,7 @@ public final class FirearmsPlugin extends JavaPlugin {
         step("flash", () -> { if (flash != null) flash.clearAll(); });
         step("blood", () -> { if (blood != null) blood.shutdown(); });
         step("shader triggers", () -> { if (shaderTriggers != null) shaderTriggers.clearAll(); });
+        step("muzzle flash screen fx", () -> { if (muzzleFx != null) muzzleFx.clearAll(); });
         step("animator", () -> { if (animator != null) animator.clearAll(); });
         step("pack host", () -> { if (packHost != null) packHost.stop(); });
         step("fire controller", () -> { if (controller != null) controller.shutdown(); });
